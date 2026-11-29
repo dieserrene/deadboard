@@ -11,6 +11,12 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .mypy_cache/
+.abacusai/
+
+# Frontend
+.vite/
+*.local
+*.log
 
 # Datenbanken und Daten
 data/

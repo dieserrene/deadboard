@@ -1,8 +1,143 @@
 # deadlock
 
-a selfhostable deadlock dashboard, fetching data from the deadlock-api
----
-run the data grabber with:
+Ein selbst hostbares Dashboard für ein Deadlock-Team. Ein Python-Grabber zieht die
+Match-Historie aller Team-Konten aus der Deadlock-API in eine lokale DuckDB, ein
+FastAPI-Backend aggregiert sie und ein React-Frontend stellt sie mit den
+[Deadlock-UI-Komponenten](https://ui.deadlock-api.com/) dar.
+
+## Aufbau
+
+| Teil | Datei | Aufgabe |
+|---|---|---|
+| Grabber | `get_history.py` | Lädt `match_player`-Parquet-Dateien, filtert auf die Team-Konten, schreibt nach DuckDB |
+| Datenbank | `db.py` | `DatabaseManager` für Lese-Sessions auf `data/history.duckdb` |
+| Backend | `main.py` | FastAPI, alle Aggregationen als SQL, read-only |
+| Frontend | `frontend/` | React 19 + Vite, React Router, Recharts, `@deadlock-api/ui-core` |
+
+## Voraussetzungen
+
+- Python 3.13 mit [uv](https://docs.astral.sh/uv/)
+- Node.js 20+ mit npm
+
+## Einrichtung
+
+```bash
+cp .env.example .env
 ```
+
+In `.env` die Steam-IDs im ID3-Format eintragen, eine pro Zeile in `ACCOUNT_IDS`.
+Alles Weitere steht dort kommentiert.
+
+```bash
+uv sync
 uv run python get_history.py
 ```
+
+Der erste Lauf verarbeitet rund 2.200 Dateien und dauert etwa 30–45 Minuten. Der
+Fortschritt steht in `processed_files`, ein Abbruch ist unschädlich: der nächste
+Lauf macht bei der ersten offenen Datei weiter.
+
+Danach Backend und Frontend starten:
+
+```bash
+uv run uvicorn main:app --reload --port 8000
+```
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Das Frontend läuft auf <http://localhost:5173> und leitet `/api` per Vite-Proxy an
+Port 8000 weiter.
+
+## Datenquelle
+
+Alle Match-Daten kommen aus den frei verfügbaren Parquet-Tabellen von
+`data.deadlock-api.com`. Der Grabber liest `manifest.json`, nimmt nur Dateien der
+aktuellen Generation und überspringt bereits verarbeitete.
+
+Die Kostenpflichtigen Endpunkte von `api.deadlock-api.com` werden bewusst **nicht**
+verwendet. Rangdaten stammen stattdessen aus den Parquet-Spalten
+`player_rank_initial_display_rank` und `player_rank_final_flat_progress`. Genutzt
+werden dort nur die freien Asset-Endpunkte (`/v1/assets/heroes`, `/v1/assets/items`,
+`/v1/assets/ranks`), die das Backend fünf Minuten lang cacht.
+
+### Schema-Versionen
+
+`get_history.py` führt eine `meta`-Tabelle mit `schema_version`. Weicht die
+gespeicherte Version von `SCHEMA_VERSION` im Skript ab, werden `matches` und
+`processed_files` verworfen und neu aufgebaut. Nach einer Änderung an `COLUMNS` in
+`.env` muss die Version erhöht werden.
+
+Verschachtelte Felder wie `items.item_id` müssen in `COLUMNS` mit Punkt geschrieben
+werden; der Grabber setzt die nötigen Anführungszeichen selbst.
+
+## API
+
+| Endpunkt | Inhalt |
+|---|---|
+| `GET /api/health` | Status, Zeilenzahl, Schema-Version, letztes Match |
+| `GET /api/players` | Teamliste mit Avatar, Rang, Spielen, Siegen |
+| `GET /api/overview` | Teamvergleich: Winrate, KDA, GPM, Net Worth, Form der letzten 10 |
+| `GET /api/players/{account_id}` | Profil mit Rang, Gesamtstats, Hero-Pool, Matches, Builds |
+| `GET /api/players/{account_id}/matches?limit=50` | Match-History |
+| `GET /api/players/{account_id}/heroes` | Stats pro Held |
+| `GET /api/players/{account_id}/builds?limit=10` | Zuletzt genutzte Builds (nur Shop-Items) |
+| `GET /api/heroes` | Team-Aggregat pro Held |
+| `GET /api/heroes/{hero_id}` | Rangliste der Spieler auf einem Helden |
+| `GET /api/matches/{match_id}` | Scoreboard aller Team-Konten in diesem Match |
+| `GET /api/assets/heroes`, `GET /api/assets/ranks` | Gecachte Asset-Proxy-Calls |
+
+Fehlt die `matches`-Tabelle, antworten die Datenendpunkte mit `503` und einem
+Hinweis, den Grabber zu starten.
+
+## Frontend
+
+| Route | Seite |
+|---|---|
+| `/` | Übersicht: sortierbare Vergleichstabelle aller Konten, Winrate-Balken, Form |
+| `/compare` | Zwei Spieler im direkten Vergleich, Radar plus Kennzahlen |
+| `/heroes` | Alle spielbaren Helden als Raster, sortierbar |
+| `/heroes/:heroId` | Rangliste „Wer spielt ihn am besten?" |
+| `/players/:accountId` | Spielerprofil mit Stats, Hero-Pool, Match-History, Builds |
+| `/matches/:matchId` | Match-Detail mit beiden Teams |
+
+## Bewertung auf der Heldenseite
+
+Jede Kennzahl wird innerhalb der Spieler auf 0–100 normalisiert und gewichtet
+summiert: Winrate 40 %, KDA 20 %, GPM 15 %, Net Worth 10 %, Last Hits 10 %, Denies
+5 %. Die Winrate wird vorher mit vier Spielen bei 50 % gedämpft.
+
+In die Rangliste kommen nur Spieler mit mindestens `MIN_MATCHES = 5` Spielen auf dem
+Helden. Wer darunter liegt, erscheint getrennt im Abschnitt „Zu wenige Spiele für
+eine Bewertung" — versteckt wird niemand.
+
+## Helden-IDs
+
+Die Asset-API liefert 65 Helden, davon sind 44 spielbar (`player_selectable`). Die
+übrigen sind nie erschienene Entwicklungs-Reste. Zwei davon sind Umbenennungen und
+werden in `HERO_ALIASES` (Backend) und `frontend/src/lib/heroes.js` aufgelöst:
+
+| Alt | Neu |
+|---|---|
+| Kali (21) | Vyper (58) |
+| hero_testhero (83) | Calico (16) |
+
+Das Frontend zeigt nur spielbare Helden. Alle übrigen Umbenennungen aus der
+Neon-Prime-Zeit (Gigawatt → Seven, Familiar → Rem, Bookworm → Paige und weitere)
+sind bereits über `class_name` in den Asset-Daten aufgelöst.
+
+## Entwicklung
+
+```bash
+uv run ruff check .
+cd frontend && npm run lint && npm run build
+```
+
+## Hinweis
+
+Das Frontend lädt Hero- und Item-Bilder direkt von `assets-bucket.deadlock-api.com`,
+die Komponenten holen ihre Daten selbst von der Asset-API. Ohne Internetzugang
+bleiben diese Bilder leer, die restlichen Statistiken funktionieren weiter.

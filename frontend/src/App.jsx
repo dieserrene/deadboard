@@ -1,126 +1,39 @@
-import { useState } from 'react'
-import { DlProvider, DlItemCard } from '@deadlock-api/ui-react';
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { DlProvider } from '@deadlock-api/ui-react'
+import { Link, Route, Routes } from 'react-router-dom'
+import Layout from './components/Layout'
+import Compare from './pages/Compare'
+import HeroDetail from './pages/HeroDetail'
+import Heroes from './pages/Heroes'
+import Match from './pages/Match'
+import Overview from './pages/Overview'
+import Player from './pages/Player'
 import './App.css'
 
-function App() {
-  const [count, setCount] = useState(0)
+function NotFound() {
   return (
-    <>
-      <section id="center">
-        <div>
-          <h1>DEADBOARD</h1>
-        </div>
-      </section>
-
-      <section>
-        <dl-provider
-          language="english"
-          tooltip-trigger="hover"
-          tooltip-placement="auto"
-          tooltip-delay="100"
-          show-tier-badge="false">
-
-          <dl-shop-panel></dl-shop-panel>
-
-        </dl-provider>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section>
-        <div>
-          <p>Hello There!</p>
-        </div>
-      </section>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your CHAD, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+    <div className="state">
+      <p className="state-title">Seite nicht gefunden</p>
+      <Link className="state-link" to="/">
+        Zurück zur Übersicht
+      </Link>
+    </div>
   )
 }
 
-export default App
+export default function App() {
+  return (
+    <DlProvider language="english" tooltipTrigger="hover" tooltipPlacement="auto">
+      <Layout>
+        <Routes>
+          <Route path="/" element={<Overview />} />
+          <Route path="/compare" element={<Compare />} />
+          <Route path="/heroes" element={<Heroes />} />
+          <Route path="/heroes/:heroId" element={<HeroDetail />} />
+          <Route path="/players/:accountId" element={<Player />} />
+          <Route path="/matches/:matchId" element={<Match />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Layout>
+    </DlProvider>
+  )
+}

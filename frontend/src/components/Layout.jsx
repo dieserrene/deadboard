@@ -1,0 +1,80 @@
+import { NavLink, Link } from 'react-router-dom'
+import { useApi } from '../api/client'
+import { fmtInt } from '../lib/format'
+
+function RailPlayer({ player }) {
+  return (
+    <NavLink
+      to={`/players/${player.account_id}`}
+      className={({ isActive }) => `rail-player${isActive ? ' is-active' : ''}`}
+    >
+      {player.avatarfull ? (
+        <img className="rail-avatar" src={player.avatarfull} alt="" loading="lazy" />
+      ) : (
+        <span className="rail-avatar rail-avatar--empty" aria-hidden="true" />
+      )}
+      <span className="rail-player-name">{player.personaname ?? player.account_id}</span>
+      <span className="rail-player-count num">{fmtInt(player.matches)}</span>
+    </NavLink>
+  )
+}
+
+export default function Layout({ children }) {
+  const { data: players } = useApi('/players')
+  const { data: health } = useApi('/health')
+
+  return (
+    <div className="shell">
+      <aside className="rail">
+        <Link to="/" className="brand">
+          <span className="brand-mark display">DL</span>
+          <span className="brand-text">
+            <span className="eyebrow">Team</span>
+            <span className="brand-name display">EFS3C</span>
+          </span>
+        </Link>
+
+        <nav className="rail-nav">
+          <NavLink to="/" end className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}>
+            Übersicht
+          </NavLink>
+          <NavLink
+            to="/compare"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Vergleich
+          </NavLink>
+          <NavLink
+            to="/heroes"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Helden
+          </NavLink>
+        </nav>
+
+        <div className="rail-section">
+          <span className="eyebrow">Spieler</span>
+          <div className="rail-players">
+            {(players ?? []).map((player) => (
+              <RailPlayer key={player.account_id} player={player} />
+            ))}
+          </div>
+        </div>
+
+        <div className="rail-foot">
+          <span className="eyebrow">Datenbank</span>
+          <span className="num rail-foot-value">
+            {health ? `${fmtInt(health.matches)} Matches` : '—'}
+          </span>
+          <span className="rail-foot-note">
+            {health?.ok
+              ? `Schema v${health.schema_version ?? '—'}`
+              : (health?.detail ?? 'Keine Verbindung zur API')}
+          </span>
+        </div>
+      </aside>
+
+      <main className="main">{children}</main>
+    </div>
+  )
+}

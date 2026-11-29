@@ -30,7 +30,20 @@ MANIFEST_URL = os.getenv(
     "MANIFEST_URL", "https://data.deadlock-api.com/v1/manifest.json"
 )
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "60"))
-COLUMNS = ", ".join(c.strip() for c in require("COLUMNS").split(",") if c.strip())
+def quote_column(name: str) -> str:
+    """DuckDB exposes nested struct fields as flat names that must be quoted."""
+    return f'"{name}"' if "." in name else name
+
+
+COLUMNS = ", ".join(
+    quote_column(c.strip()) for c in require("COLUMNS").split(",") if c.strip()
+)
+
+# Bump when COLUMNS changes: the matches table is rebuilt from scratch on mismatch
+SCHEMA_VERSION = 2
+PROFILE_COLUMNS = (
+    "account_id, personaname, avatar, avatarmedium, avatarfull, profileurl, countrycode"
+)
 
 
 def fmt(seconds: float) -> str:
@@ -45,6 +58,42 @@ def scalar(con: duckdb.DuckDBPyConnection, sql: str) -> int:
     row = con.execute(sql).fetchone()
     assert row is not None
     return int(row[0])
+
+
+def ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
+    """Drop the match tables when the stored schema version is outdated."""
+    con.execute("CREATE TABLE IF NOT EXISTS meta (key VARCHAR PRIMARY KEY, value VARCHAR)")
+    row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    current = int(row[0]) if row else 1
+    if current == SCHEMA_VERSION:
+        return
+    print(f"Schema {current} -> {SCHEMA_VERSION}: rebuilding matches from scratch.")
+    con.execute("DROP TABLE IF EXISTS matches")
+    con.execute("DROP TABLE IF EXISTS processed_files")
+    con.execute(
+        "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", [str(SCHEMA_VERSION)]
+    )
+
+
+def sync_profiles(
+    con: duckdb.DuckDBPyConnection, manifest: dict, base: str, ids: str
+) -> int:
+    """Refresh the players table from the steam_profiles snapshot."""
+    table = manifest["tables"]["steam_profiles"]
+    gen = table.get("generation", 0)
+    keys = sorted(f["key"] for f in table["files"] if f.get("generation", 0) == gen)
+    if not keys:
+        return 0
+    sources = ", ".join(f"'{base}/{k}'" for k in keys)
+    con.execute(
+        f"""
+        CREATE OR REPLACE TABLE players AS
+        SELECT {PROFILE_COLUMNS}
+        FROM read_parquet([{sources}])
+        WHERE account_id IN ({ids})
+        """
+    )
+    return scalar(con, "SELECT count(*) FROM players")
 
 
 class Spinner:
@@ -92,6 +141,9 @@ def main() -> None:
 
     con = duckdb.connect(str(DB_PATH))
     con.execute("INSTALL httpfs; LOAD httpfs;")
+    ensure_schema(con)
+
+    profiles = sync_profiles(con, manifest, base, ids)
 
     # Registry of finished files (also records files with zero matches)
     con.execute(
@@ -111,6 +163,7 @@ def main() -> None:
 
     print(f"Database: {DB_PATH}")
     print(f"Account IDs: {ACCOUNT_IDS}")
+    print(f"Profiles synced: {profiles}")
     print(f"Files total: {len(keys)} | already done: {len(done)} | remaining: {len(todo)}\n")
 
     has_matches = bool(
