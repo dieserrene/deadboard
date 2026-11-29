@@ -55,9 +55,3 @@ export function fmtPct(value) {
   return `${fmtDecimal(value, 1)} %`
 }
 
-export function rankTier(badge) {
-  if (!badge) return null
-  const tier = Math.min(11, Math.floor((badge - 1) / 6))
-  const subrank = ((badge - 1) % 6) + 1
-  return { tier, subrank }
-}

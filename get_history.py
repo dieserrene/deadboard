@@ -1,4 +1,6 @@
+import datetime
 import os
+import re
 import sys
 import threading
 import time
@@ -20,6 +22,25 @@ def require(name: str) -> str:
     return value
 
 
+# A column is a plain identifier, optionally qualified by a struct field.
+COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?")
+
+
+# Settings are read from the process environment first, so their names must not
+# collide with shell variables. `COLUMNS` and `LINES` are set by bash to the
+# terminal size, which would silently replace the value from .env.
+def require_columns(name: str) -> list[str]:
+    """Return the configured match columns, rejecting anything that is not a name."""
+    columns = [c.strip() for c in require(name).split(",") if c.strip()]
+    invalid = [c for c in columns if not COLUMN_NAME.fullmatch(c)]
+    if invalid:
+        sys.exit(
+            f"Setting '{name}' contains invalid column names: {', '.join(invalid)}. "
+            "Expected names like 'kills' or 'items.item_id'."
+        )
+    return columns
+
+
 ACCOUNT_IDS = [
     int(line.split("#", 1)[0].strip())
     for line in require("ACCOUNT_IDS").replace(",", "\n").splitlines()
@@ -30,20 +51,68 @@ MANIFEST_URL = os.getenv(
     "MANIFEST_URL", "https://data.deadlock-api.com/v1/manifest.json"
 )
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "60"))
+
+
 def quote_column(name: str) -> str:
     """DuckDB exposes nested struct fields as flat names that must be quoted."""
     return f'"{name}"' if "." in name else name
 
 
-COLUMNS = ", ".join(
-    quote_column(c.strip()) for c in require("COLUMNS").split(",") if c.strip()
-)
+COLUMNS = ", ".join(quote_column(c) for c in require_columns("MATCH_COLUMNS"))
 
 # Bump when COLUMNS changes: the matches table is rebuilt from scratch on mismatch
 SCHEMA_VERSION = 2
 PROFILE_COLUMNS = (
     "account_id, personaname, avatar, avatarmedium, avatarfull, profileurl, countrycode"
 )
+
+HISTORY_URL = "https://api.deadlock-api.com/v1/players/{account_id}/match-history"
+
+# The parquet dump only holds a fraction of the matches played before 2024-11.
+# The match history has the rest, but with fewer columns: everything missing
+# stays NULL and `won` is derived from the winning team.
+HISTORY_COLUMNS = {
+    "match_id": "BIGINT",
+    "start_time": "TIMESTAMP WITH TIME ZONE",
+    "duration_s": "UINTEGER",
+    "match_mode": "VARCHAR",
+    "game_mode": "VARCHAR",
+    "account_id": "UINTEGER",
+    "hero_id": "UTINYINT",
+    "kills": "UINTEGER",
+    "deaths": "UINTEGER",
+    "assists": "UINTEGER",
+    "net_worth": "UINTEGER",
+    "last_hits": "UINTEGER",
+    "denies": "UINTEGER",
+    "abandon_match_time_s": "UINTEGER",
+    "won": "BOOLEAN",
+}
+HISTORY_SCHEMA = ", ".join(f"{name} {kind}" for name, kind in HISTORY_COLUMNS.items())
+HISTORY_PLACEHOLDERS = ", ".join("?" * len(HISTORY_COLUMNS))
+
+# The dump stores the modes as names, the history as numbers
+MATCH_MODES = {
+    0: "Invalid",
+    1: "Unranked",
+    2: "PrivateLobby",
+    3: "CoopBot",
+    4: "Ranked",
+    5: "ServerTest",
+    6: "Tutorial",
+    7: "HeroLabs",
+    8: "NewPlayerPlacement",
+}
+GAME_MODES = {
+    0: "Invalid",
+    1: "Normal",
+    2: "OneVsOneTest",
+    3: "Sandbox",
+    4: "StreetBrawl",
+    5: "ExploreNYC",
+    6: "Internal",
+    7: "Internal02",
+}
 
 
 def fmt(seconds: float) -> str:
@@ -60,19 +129,42 @@ def scalar(con: duckdb.DuckDBPyConnection, sql: str) -> int:
     return int(row[0])
 
 
+def table_exists(con: duckdb.DuckDBPyConnection, name: str) -> bool:
+    """Whether a table of that name exists in the database."""
+    row = con.execute(
+        "SELECT count(*) FROM information_schema.tables WHERE table_name = ?", [name]
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
-    """Drop the match tables when the stored schema version is outdated."""
+    """Create the bookkeeping tables and migrate `matches` to the current schema."""
     con.execute("CREATE TABLE IF NOT EXISTS meta (key VARCHAR PRIMARY KEY, value VARCHAR)")
     row = con.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
     current = int(row[0]) if row else 1
-    if current == SCHEMA_VERSION:
-        return
-    print(f"Schema {current} -> {SCHEMA_VERSION}: rebuilding matches from scratch.")
-    con.execute("DROP TABLE IF EXISTS matches")
-    con.execute("DROP TABLE IF EXISTS processed_files")
+    if current != SCHEMA_VERSION:
+        print(f"Schema {current} -> {SCHEMA_VERSION}: rebuilding matches from scratch.")
+        con.execute("DROP TABLE IF EXISTS matches")
+        con.execute("DROP TABLE IF EXISTS processed_files")
+        con.execute(
+            "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", [str(SCHEMA_VERSION)]
+        )
+    # Registry of finished files (also records files with zero matches)
     con.execute(
-        "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", [str(SCHEMA_VERSION)]
+        """
+        CREATE TABLE IF NOT EXISTS processed_files (
+            source_key VARCHAR PRIMARY KEY,
+            row_count BIGINT,
+            seconds DOUBLE,
+            finished_at TIMESTAMP DEFAULT current_timestamp
+        )
+        """
     )
+    # `source` arrived after the first release: migrate instead of rebuilding
+    if table_exists(con, "matches"):
+        con.execute(
+            "ALTER TABLE matches ADD COLUMN IF NOT EXISTS source VARCHAR DEFAULT 'parquet'"
+        )
 
 
 def sync_profiles(
@@ -94,6 +186,103 @@ def sync_profiles(
         """
     )
     return scalar(con, "SELECT count(*) FROM players")
+
+
+def insert_matches(con: duckdb.DuckDBPyConnection, query: str, source: str) -> int:
+    """Add the rows of `query` that `matches` is missing; return how many.
+
+    Base, delta and residual files overlap, so the same (match_id, account_id)
+    can appear in several files. Rows already stored are skipped; which source
+    wins for a match is decided once by `reconcile_sources`.
+    """
+    if not table_exists(con, "matches"):
+        con.execute(
+            f"CREATE TABLE matches AS SELECT *, ? AS source FROM ({query})", [source]
+        )
+        return scalar(con, "SELECT count(*) FROM matches")
+    inserted = con.execute(
+        f"""
+        INSERT INTO matches BY NAME
+        SELECT *, ? AS source FROM ({query}) AS src
+        WHERE NOT EXISTS (
+            SELECT 1 FROM matches m
+            WHERE m.match_id = src.match_id AND m.account_id = src.account_id
+        )
+        RETURNING 1
+        """,
+        [source],
+    ).fetchall()
+    return len(inserted)
+
+
+def reconcile_sources(con: duckdb.DuckDBPyConnection) -> int:
+    """Drop history rows that a parquet row covers; return how many.
+
+    History rows carry fewer columns, so the parquet version of a match is the
+    better one and replaces it.
+    """
+    removed = con.execute(
+        """
+        DELETE FROM matches WHERE source = 'history' AND EXISTS (
+            SELECT 1 FROM matches p
+            WHERE p.match_id = matches.match_id
+              AND p.account_id = matches.account_id
+              AND p.source = 'parquet'
+        )
+        RETURNING 1
+        """
+    ).fetchall()
+    return len(removed)
+
+
+def fetch_history(account_id: int) -> list[dict]:
+    """Return the stored match history of one account."""
+    response = requests.get(
+        HISTORY_URL.format(account_id=account_id), timeout=REQUEST_TIMEOUT
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def mode_name(modes: dict[int, str], value: int) -> str:
+    """Name of a game mode; an unknown id keeps its number instead of a wrong name."""
+    return modes.get(value, f"Unknown({value})")
+
+
+def history_row(entry: dict) -> tuple:
+    """Map one match-history entry onto the columns of `matches`."""
+    values = {
+        "match_id": entry["match_id"],
+        "start_time": datetime.datetime.fromtimestamp(entry["start_time"], datetime.UTC),
+        "duration_s": entry["match_duration_s"],
+        "match_mode": mode_name(MATCH_MODES, entry["match_mode"]),
+        "game_mode": mode_name(GAME_MODES, entry["game_mode"]),
+        "account_id": entry["account_id"],
+        "hero_id": entry["hero_id"],
+        "kills": entry["player_kills"],
+        "deaths": entry["player_deaths"],
+        "assists": entry["player_assists"],
+        "net_worth": entry["net_worth"],
+        "last_hits": entry["last_hits"],
+        "denies": entry["denies"],
+        "abandon_match_time_s": entry["abandoned_time_s"],
+        "won": entry["match_result"] == entry["player_team"],
+    }
+    return tuple(values[name] for name in HISTORY_COLUMNS)
+
+
+def sync_history(con: duckdb.DuckDBPyConnection, account_ids: list[int]) -> int:
+    """Fill in the matches the parquet dump never contained; return how many."""
+    added = 0
+    for account_id in account_ids:
+        entries = fetch_history(account_id)
+        con.execute(f"CREATE OR REPLACE TEMP TABLE history_batch ({HISTORY_SCHEMA})")
+        con.executemany(
+            f"INSERT INTO history_batch VALUES ({HISTORY_PLACEHOLDERS})",
+            [history_row(entry) for entry in entries],
+        )
+        added += insert_matches(con, "SELECT * FROM history_batch", source="history")
+    return added
 
 
 class Spinner:
@@ -145,17 +334,6 @@ def main() -> None:
 
     profiles = sync_profiles(con, manifest, base, ids)
 
-    # Registry of finished files (also records files with zero matches)
-    con.execute(
-        """
-        CREATE TABLE IF NOT EXISTS processed_files (
-            source_key VARCHAR PRIMARY KEY,
-            row_count BIGINT,
-            seconds DOUBLE,
-            finished_at TIMESTAMP DEFAULT current_timestamp
-        )
-        """
-    )
     done = {
         r[0] for r in con.execute("SELECT source_key FROM processed_files").fetchall()
     }
@@ -166,13 +344,7 @@ def main() -> None:
     print(f"Profiles synced: {profiles}")
     print(f"Files total: {len(keys)} | already done: {len(done)} | remaining: {len(todo)}\n")
 
-    has_matches = bool(
-        scalar(
-            con,
-            "SELECT count(*) FROM information_schema.tables WHERE table_name = 'matches'",
-        )
-    )
-    total_rows = scalar(con, "SELECT count(*) FROM matches") if has_matches else 0
+    total_rows = scalar(con, "SELECT count(*) FROM matches") if table_exists(con, "matches") else 0
     t0 = time.time()
     durations: list[float] = []
 
@@ -195,14 +367,7 @@ def main() -> None:
             with Spinner(prefix):
                 # One transaction per file: data and registry entry stay consistent
                 con.execute("BEGIN")
-                if not has_matches:
-                    con.execute(f"CREATE TABLE matches AS {query}")
-                    has_matches = True
-                    n = scalar(con, "SELECT count(*) FROM matches")
-                else:
-                    n = scalar(con, f"SELECT count(*) FROM ({query})")
-                    if n:
-                        con.execute(f"INSERT INTO matches BY NAME {query}")
+                n = insert_matches(con, query, source="parquet")
                 con.execute(
                     "INSERT INTO processed_files (source_key, row_count, seconds) VALUES (?, ?, ?)",
                     [key, n, time.time() - start],
@@ -214,6 +379,9 @@ def main() -> None:
             print(
                 f"[{i}/{len(todo)}] OK  {short}  +{n} rows  ({fmt(took)})  total: {total_rows}"
             )
+
+        history_added = sync_history(con, ACCOUNT_IDS)
+        replaced = reconcile_sources(con)
     except KeyboardInterrupt:
         try:
             con.execute("ROLLBACK")
@@ -222,19 +390,10 @@ def main() -> None:
         print("\nAborted. The next run resumes with the unfinished file.")
         sys.exit(130)
 
+    total_rows = scalar(con, "SELECT count(*) FROM matches")
     print(f"\nDone in {fmt(time.time() - t0)}. Rows in 'matches': {total_rows}")
-    if has_matches:
-        # Base, delta and residual files may overlap, so check for duplicates
-        dups = scalar(
-            con,
-            """
-            SELECT count(*) FROM (
-                SELECT match_id, account_id FROM matches
-                GROUP BY 1, 2 HAVING count(*) > 1
-            )
-            """,
-        )
-        print(f"Duplicate (match_id, account_id) pairs: {dups}")
+    print(f"Filled in from the match history: +{history_added}")
+    print(f"Replaced by parquet rows: {replaced}")
     con.close()
 
 

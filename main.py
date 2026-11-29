@@ -111,7 +111,7 @@ def ranked_cte(con) -> str:
             SELECT account_id, player_rank_initial_display_rank AS badge,
                    row_number() OVER (PARTITION BY account_id ORDER BY start_time DESC) AS rn
             FROM matches
-            WHERE player_rank_initial_display_rank IS NOT NULL
+            WHERE player_rank_initial_display_rank > 0
         """
     return "SELECT NULL::INTEGER AS account_id, NULL::INTEGER AS badge, 1 AS rn WHERE false"
 
@@ -229,7 +229,7 @@ def overview() -> dict:
             ranked AS (
                 SELECT account_id, player_rank_initial_display_rank AS badge,
                        row_number() OVER (PARTITION BY account_id ORDER BY start_time DESC) AS rn
-                FROM base WHERE player_rank_initial_display_rank IS NOT NULL
+                FROM base WHERE player_rank_initial_display_rank > 0
             ),
             form AS (
                 SELECT account_id, list(won ORDER BY start_time DESC) AS results
@@ -325,7 +325,7 @@ def player_detail(account_id: int) -> dict:
             f"""
             SELECT {badge}, epoch(start_time) AS start_time
             FROM matches
-            WHERE account_id = ? AND player_rank_initial_display_rank IS NOT NULL
+            WHERE account_id = ? AND player_rank_initial_display_rank > 0
             ORDER BY start_time DESC LIMIT 1
             """,
             [account_id],

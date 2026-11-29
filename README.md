@@ -64,15 +64,42 @@ verwendet. Rangdaten stammen stattdessen aus den Parquet-Spalten
 werden dort nur die freien Asset-Endpunkte (`/v1/assets/heroes`, `/v1/assets/items`,
 `/v1/assets/ranks`), die das Backend fünf Minuten lang cacht.
 
+### Match-History als Lückenfüller
+
+Der Parquet-Dump enthält vor November 2024 nur einen Bruchteil der gespielten
+Matches. Nach dem Datei-Loop ruft der Grabber deshalb pro Account
+`/v1/players/{account_id}/match-history` ab und fügt nur die fehlenden
+`(match_id, account_id)`-Paare ein. Die Spalte `source` sagt, woher eine Zeile
+kommt: `parquet` oder `history`.
+
+History-Zeilen haben weniger Spalten (`player_slot`, `team`, `party`,
+`average_badge*`, `ranked_*`, `mvp_rank`, `hero_build_id`, `items.*` bleiben NULL).
+`won` wird aus `match_result == player_team` abgeleitet, `match_mode` und
+`game_mode` werden von Zahlen auf die Namen des Dumps abgebildet.
+
+Taucht ein Match später doch im Dump auf, ersetzt die Parquet-Zeile die
+History-Zeile: `reconcile_sources()` räumt das einmal am Ende des Laufs auf,
+statt in jeder Datei zu prüfen. Der Schritt ist idempotent: ein zweiter Lauf
+fügt 0 Zeilen ein und ersetzt 0.
+
+`matches` enthält pro `(match_id, account_id)` genau eine Zeile. Überlappende
+base/delta/residual-Dateien werden beim Einfügen übersprungen, nicht nachträglich
+gezählt.
+
 ### Schema-Versionen
 
 `get_history.py` führt eine `meta`-Tabelle mit `schema_version`. Weicht die
 gespeicherte Version von `SCHEMA_VERSION` im Skript ab, werden `matches` und
-`processed_files` verworfen und neu aufgebaut. Nach einer Änderung an `COLUMNS` in
-`.env` muss die Version erhöht werden.
+`processed_files` verworfen und neu aufgebaut. Nach einer Änderung an
+`MATCH_COLUMNS` in `.env` muss die Version erhöht werden.
 
-Verschachtelte Felder wie `items.item_id` müssen in `COLUMNS` mit Punkt geschrieben
-werden; der Grabber setzt die nötigen Anführungszeichen selbst.
+Verschachtelte Felder wie `items.item_id` müssen in `MATCH_COLUMNS` mit Punkt
+geschrieben werden; der Grabber setzt die nötigen Anführungszeichen selbst.
+
+Die Einstellungen heißen bewusst nicht `COLUMNS` oder `LINES`: die setzt bash auf
+die Terminalgröße, und `load_dotenv` überschreibt vorhandene Umgebungsvariablen
+nicht. Der Grabber prüft die Spaltenliste beim Start und bricht bei ungültigen
+Namen mit einer klaren Meldung ab.
 
 ## API
 

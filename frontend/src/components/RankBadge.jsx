@@ -1,11 +1,9 @@
 import { useRanks } from '../api/client'
-import { rankTier } from '../lib/format'
-
-const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI']
+import { SUBRANKS, decodeRankBadge } from '../lib/ranks'
 
 export default function RankBadge({ badge, size = 'md' }) {
   const ranks = useRanks()
-  const info = rankTier(badge)
+  const info = decodeRankBadge(badge)
 
   if (!info) {
     return <span className={`rank rank--${size} rank--empty`}>Unranked</span>
@@ -21,7 +19,7 @@ export default function RankBadge({ badge, size = 'md' }) {
       <span className="rank-body">
         <span className="rank-name">{tier?.name ?? `Badge ${badge}`}</span>
         <span className="rank-sub num">
-          {ROMAN[info.subrank - 1]} · {badge}
+          {SUBRANKS[info.subrank - 1]} · {badge}
         </span>
       </span>
     </span>
