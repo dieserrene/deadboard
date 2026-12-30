@@ -19,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 deadlock-dashboard = "deadlock_dashboard:main"
+dev = "deadlock_dashboard.dev:main"
 
 [build-system]
 requires = ["uv_build>=0.12.23,<0.13.0"]
