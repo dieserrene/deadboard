@@ -48,7 +48,7 @@ ACCOUNT_IDS = [
 ]
 DB_PATH = BASE_DIR / os.getenv("DB_PATH", "data/history.duckdb")
 MANIFEST_URL = os.getenv(
-    "MANIFEST_URL", "https://data.deadlock-api.com/v1/manifest.json"
+    "MANIFEST_URL", "https://data.deadlock-api.com/v2/manifest.json"
 )
 REQUEST_TIMEOUT = int(os.getenv("REQUEST_TIMEOUT", "60"))
 
@@ -167,6 +167,15 @@ def ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
         )
 
 
+def read_files(paths: list[str]) -> str:
+    """DuckDB table function matching the manifest's file format."""
+    if all(p.endswith(".vortex") for p in paths):
+        return f"read_vortex({paths})"
+    if all(p.endswith(".parquet") for p in paths):
+        return f"read_parquet({paths})"
+    raise ValueError(f"Unsupported file format in manifest: {paths}")
+
+
 def sync_profiles(
     con: duckdb.DuckDBPyConnection, manifest: dict, base: str, ids: str
 ) -> int:
@@ -176,12 +185,12 @@ def sync_profiles(
     keys = sorted(f["key"] for f in table["files"] if f.get("generation", 0) == gen)
     if not keys:
         return 0
-    sources = ", ".join(f"'{base}/{k}'" for k in keys)
+    sources = [f"{base}/{k}" for k in keys]
     con.execute(
         f"""
         CREATE OR REPLACE TABLE players AS
         SELECT {PROFILE_COLUMNS}
-        FROM read_parquet([{sources}])
+        FROM {read_files(sources)}
         WHERE account_id IN ({ids})
         """
     )
@@ -329,7 +338,7 @@ def main() -> None:
     ids = ", ".join(str(a) for a in ACCOUNT_IDS)
 
     con = duckdb.connect(str(DB_PATH))
-    con.execute("INSTALL httpfs; LOAD httpfs;")
+    con.execute("INSTALL httpfs; LOAD httpfs; INSTALL vortex; LOAD vortex;")
     ensure_schema(con)
 
     profiles = sync_profiles(con, manifest, base, ids)
@@ -360,7 +369,7 @@ def main() -> None:
             prefix = f"[{i}/{len(todo)}] {short} | Hits: {total_rows}{eta} |"
             query = f"""
                 SELECT {COLUMNS}
-                FROM read_parquet('{base}/{key}')
+                FROM {read_files([f'{base}/{key}'])}
                 WHERE account_id IN ({ids})
             """
             start = time.time()

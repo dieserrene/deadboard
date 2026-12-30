@@ -9,7 +9,7 @@ FastAPI-Backend aggregiert sie und ein React-Frontend stellt sie mit den
 
 | Teil | Datei | Aufgabe |
 |---|---|---|
-| Grabber | `get_history.py` | Lädt `match_player`-Parquet-Dateien, filtert auf die Team-Konten, schreibt nach DuckDB |
+| Grabber | `get_history.py` | Lädt `match_player`-Vortex-Dateien, filtert auf die Team-Konten, schreibt nach DuckDB |
 | Datenbank | `db.py` | `DatabaseManager` für Lese-Sessions auf `data/history.duckdb` |
 | Backend | `main.py` | FastAPI, alle Aggregationen als SQL, read-only |
 | Frontend | `frontend/` | React 19 + Vite, React Router, Recharts, `@deadlock-api/ui-core` |
@@ -25,19 +25,26 @@ FastAPI-Backend aggregiert sie und ein React-Frontend stellt sie mit den
 cp .env.example .env
 ```
 
-In `.env` die Steam-IDs im ID3-Format eintragen, eine pro Zeile in `ACCOUNT_IDS`.
-Alles Weitere steht dort kommentiert.
+In `.env` die Steam-IDs im ID3-Format eintragen, eine pro Zeile oder
+kommagetrennt in `ACCOUNT_IDS` (Kommentare mit `#` sind erlaubt). Alles Weitere
+steht dort kommentiert.
 
 ```bash
 uv sync
 uv run python get_history.py
 ```
 
-Der erste Lauf verarbeitet rund 2.200 Dateien und dauert etwa 30–45 Minuten. Der
+Der erste Lauf verarbeitet rund 2.500 Dateien und dauert etwa 30–45 Minuten. Der
 Fortschritt steht in `processed_files`, ein Abbruch ist unschädlich: der nächste
 Lauf macht bei der ersten offenen Datei weiter.
 
-Danach Backend und Frontend starten:
+Danach Backend und Frontend zusammen starten (einmalig vorher `cd frontend && npm install`):
+
+```bash
+uv run dev
+```
+
+Alternativ getrennt in zwei Terminals:
 
 ```bash
 uv run uvicorn main:app --reload --port 8000
@@ -45,7 +52,6 @@ uv run uvicorn main:app --reload --port 8000
 
 ```bash
 cd frontend
-npm install
 npm run dev
 ```
 
@@ -54,30 +60,33 @@ Port 8000 weiter.
 
 ## Datenquelle
 
-Alle Match-Daten kommen aus den frei verfügbaren Parquet-Tabellen von
-`data.deadlock-api.com`. Der Grabber liest `manifest.json`, nimmt nur Dateien der
-aktuellen Generation und überspringt bereits verarbeitete.
+Alle Match-Daten kommen aus den frei verfügbaren Vortex-Tabellen von
+`data.deadlock-api.com` (das v2-Manifest liefert nur noch `.vortex`-Dateien; der
+Grabber lädt dafür die DuckDB-Extension `vortex`). Der Grabber liest
+`manifest.json`, nimmt nur Dateien der aktuellen Generation und überspringt
+bereits verarbeitete.
 
 Die Kostenpflichtigen Endpunkte von `api.deadlock-api.com` werden bewusst **nicht**
-verwendet. Rangdaten stammen stattdessen aus den Parquet-Spalten
+verwendet. Rangdaten stammen stattdessen aus den Dump-Spalten
 `player_rank_initial_display_rank` und `player_rank_final_flat_progress`. Genutzt
 werden dort nur die freien Asset-Endpunkte (`/v1/assets/heroes`, `/v1/assets/items`,
 `/v1/assets/ranks`), die das Backend fünf Minuten lang cacht.
 
 ### Match-History als Lückenfüller
 
-Der Parquet-Dump enthält vor November 2024 nur einen Bruchteil der gespielten
+Der Dump enthält vor November 2024 nur einen Bruchteil der gespielten
 Matches. Nach dem Datei-Loop ruft der Grabber deshalb pro Account
 `/v1/players/{account_id}/match-history` ab und fügt nur die fehlenden
 `(match_id, account_id)`-Paare ein. Die Spalte `source` sagt, woher eine Zeile
 kommt: `parquet` oder `history`.
 
 History-Zeilen haben weniger Spalten (`player_slot`, `team`, `party`,
-`average_badge*`, `ranked_*`, `mvp_rank`, `hero_build_id`, `items.*` bleiben NULL).
+`player_level`, `winning_team`, `average_badge*`, `ranked_*`, `mvp_rank`,
+`hero_build_id`, `items.*` bleiben NULL).
 `won` wird aus `match_result == player_team` abgeleitet, `match_mode` und
 `game_mode` werden von Zahlen auf die Namen des Dumps abgebildet.
 
-Taucht ein Match später doch im Dump auf, ersetzt die Parquet-Zeile die
+Taucht ein Match später doch im Dump auf, ersetzt die Dump-Zeile die
 History-Zeile: `reconcile_sources()` räumt das einmal am Ende des Laufs auf,
 statt in jeder Datei zu prüfen. Der Schritt ist idempotent: ein zweiter Lauf
 fügt 0 Zeilen ein und ersetzt 0.

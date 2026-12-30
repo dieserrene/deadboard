@@ -5,7 +5,9 @@
 __pycache__/
 *.py[cod]
 .venv/
-.python-version
+build/
+dist/
+*.egg-info/
 
 # Tools
 .ruff_cache/
@@ -28,6 +30,8 @@ data/
 
 # Umgebungsvariablen
 .env
+.env.*
+!.env.example
 
 # Editoren
 .idea/
