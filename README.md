@@ -254,6 +254,12 @@ In die Rangliste kommen nur Spieler mit mindestens `MIN_MATCHES = 5` Spielen auf
 Helden. Wer darunter liegt, erscheint getrennt im Abschnitt „Zu wenige Spiele für
 eine Bewertung" — versteckt wird niemand.
 
+## Wiki: alle Formeln
+
+Jede Berechnung im Projekt (Hero-Bewertung, Kennzahlen, Rangverlauf, Rekorde,
+Items, Sessions, Match-Suche, Grabber, Formatierung) steht als kompaktes Wiki
+im Ordner [`wiki/`](wiki/Home.md). Einstieg: [`wiki/Home.md`](wiki/Home.md).
+
 ## Helden-IDs
 
 Die Asset-API liefert 65 Helden, davon sind 44 spielbar (`player_selectable`). Die
