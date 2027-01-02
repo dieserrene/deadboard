@@ -602,31 +602,264 @@ def hero_detail(hero_id: int) -> dict:
     }
 
 
+def _side(player: dict, winning_team: str | None) -> str:
+    """Team of a row; history rows lack `team`, so fall back to the result."""
+    if player.get("team"):
+        return player["team"]
+    if winning_team:
+        if player.get("won"):
+            return winning_team
+        return "Team1" if winning_team == "Team0" else "Team0"
+    return "Team0" if player.get("won") else "Team1"
+
+
+def _match_items(player: dict, shop_items: set[int]) -> list[dict]:
+    ids = player.pop("item_ids", None) or []
+    times = player.pop("item_times", None) or []
+    sold = player.pop("item_sold", None) or []
+    flags = player.pop("item_flags", None) or []
+    items = []
+    for item_id, game_time, sold_time, flag in zip(ids, times, sold, flags):
+        if not item_id or (shop_items and item_id not in shop_items):
+            continue
+        items.append(
+            {
+                "item_id": item_id,
+                "game_time_s": game_time,
+                "sold_time_s": sold_time,
+                "flags": flag,
+            }
+        )
+    return items
+
+
 @app.get("/api/matches/{match_id}")
 def match_detail(match_id: int) -> dict:
+    """Full scoreboard: match meta, both teams, per-player stats and items."""
     with session() as con:
         badge = opt_prefixed(con, "player_rank_initial_display_rank", "m.", "NULL::INTEGER")
         mvp = opt_prefixed(con, "mvp_rank", "m.", "NULL::INTEGER")
         slot = opt_prefixed(con, "player_slot", "m.", "NULL::INTEGER")
+        party = opt_prefixed(con, "party", "m.", "NULL::INTEGER")
+        level = opt_prefixed(con, "player_level", "m.", "NULL::INTEGER")
+        abandon = opt_prefixed(con, "abandon_match_time_s", "m.", "NULL::INTEGER")
+        build_id = opt_prefixed(con, "hero_build_id", "m.", "NULL::BIGINT")
+        has_items = has_column(con, "matches", "items.item_id")
+        item_cols = (
+            '"items.item_id" AS item_ids, "items.game_time_s" AS item_times, '
+            '"items.sold_time_s" AS item_sold, "items.flags" AS item_flags'
+            if has_items
+            else "NULL AS item_ids, NULL AS item_times, NULL AS item_sold, NULL AS item_flags"
+        )
         players = rows(
             con,
             f"""
             WITH p AS ({players_cte(con)})
             SELECT m.match_id, epoch(m.start_time) AS start_time, m.duration_s,
-                   m.match_mode, m.account_id, p.personaname, p.avatarfull,
+                   m.match_mode, m.game_mode, m.winning_team,
+                   m.account_id, p.personaname, p.avatarfull,
                    m.hero_id, m.team, {slot}, m.kills, m.deaths, m.assists,
-                   m.net_worth, m.last_hits, m.denies, m.player_level, m.won,
-                   {badge}, {mvp}
+                   m.net_worth, m.last_hits, m.denies, {level}, m.won,
+                   {badge}, {mvp}, {party}, {abandon}, {build_id},
+                   {item_cols}
             FROM matches m
             LEFT JOIN p ON p.account_id = m.account_id
             WHERE m.match_id = ?
-            ORDER BY m.team, m.account_id
+            ORDER BY m.team NULLS LAST, m.account_id
             """,
             [match_id],
         )
         if not players:
             raise HTTPException(status_code=404, detail="Unknown match id")
-    return {"match_id": match_id, "players": players}
+        meta = one(
+            con,
+            f"""
+            SELECT m.match_id, epoch(m.start_time) AS start_time, m.duration_s,
+                   m.match_mode, m.game_mode, m.winning_team,
+                   {opt_prefixed(con, "average_badge", "m.", "NULL::INTEGER")},
+                   {opt_prefixed(con, "average_badge_team0", "m.", "NULL::INTEGER")},
+                   {opt_prefixed(con, "average_badge_team1", "m.", "NULL::INTEGER")},
+                   {opt_prefixed(con, "ranked_type", "m.", "NULL::VARCHAR")},
+                   {opt_prefixed(con, "rank_interval", "m.", "NULL::INTEGER")}
+            FROM matches m WHERE m.match_id = ? LIMIT 1
+            """,
+            [match_id],
+        )
+    shop_items = shop_item_ids()
+    winning_team = meta.get("winning_team")
+    teams: dict[str, dict] = {}
+    for player in players:
+        player["side"] = _side(player, winning_team)
+        player["items"] = _match_items(player, shop_items)
+        duration = player.get("duration_s") or 0
+        player["gpm"] = (
+            round(player["net_worth"] / duration * 60)
+            if duration and player.get("net_worth") is not None
+            else None
+        )
+        deaths = player.get("deaths") or 0
+        player["kda"] = (
+            round((player["kills"] + player["assists"]) / deaths, 2) if deaths else None
+        )
+        team = teams.setdefault(
+            player["side"],
+            {
+                "team": player["side"],
+                "won": bool(player.get("won")),
+                "players": 0,
+                "kills": 0,
+                "deaths": 0,
+                "assists": 0,
+                "net_worth": 0,
+                "last_hits": 0,
+                "denies": 0,
+                "gpm_sum": 0,
+                "gpm_count": 0,
+            },
+        )
+        team["players"] += 1
+        for key in ("kills", "deaths", "assists", "net_worth", "last_hits", "denies"):
+            team[key] += player.get(key) or 0
+        if player["gpm"] is not None:
+            team["gpm_sum"] += player["gpm"]
+            team["gpm_count"] += 1
+    for team in teams.values():
+        team["avg_gpm"] = (
+            round(team.pop("gpm_sum") / team["gpm_count"]) if team["gpm_count"] else None
+        )
+        team.pop("gpm_count")
+    return {
+        "match_id": match_id,
+        "match": meta,
+        "teams": sorted(teams.values(), key=lambda t: t["team"]),
+        "players": players,
+    }
+
+
+@app.get("/api/parties")
+def parties() -> list[dict]:
+    """Same-team pair statistics across all team accounts.
+
+    `team` is NULL on history rows, so same-team is inferred from `won`: two
+    accounts in the same match with the same result played on the same side.
+    """
+    with session() as con:
+        sql = f"""
+            WITH p AS ({players_cte(con)}),
+            m AS (SELECT match_id, account_id, won FROM matches),
+            pairs AS (
+                SELECT a.account_id AS a_id, b.account_id AS b_id,
+                       a.won AS a_won, b.won AS b_won
+                FROM m a
+                JOIN m b ON a.match_id = b.match_id AND a.account_id < b.account_id
+            ),
+            agg AS (
+                SELECT a_id, b_id,
+                       count(*) AS matches,
+                       sum(CASE WHEN a_won = b_won THEN 1 ELSE 0 END) AS together,
+                       sum(CASE WHEN a_won = b_won AND a_won THEN 1 ELSE 0 END) AS wins,
+                       sum(CASE WHEN a_won <> b_won THEN 1 ELSE 0 END) AS opponents
+                FROM pairs GROUP BY 1, 2
+            )
+            SELECT agg.a_id, pa.personaname AS a_name, pa.avatarfull AS a_avatar,
+                   agg.b_id, pb.personaname AS b_name, pb.avatarfull AS b_avatar,
+                   agg.matches, agg.together, agg.wins, agg.opponents,
+                   round(agg.wins * 100.0 / nullif(agg.together, 0), 1) AS winrate
+            FROM agg
+            LEFT JOIN p pa ON pa.account_id = agg.a_id
+            LEFT JOIN p pb ON pb.account_id = agg.b_id
+            WHERE agg.together > 0
+            ORDER BY agg.together DESC, winrate DESC NULLS LAST
+        """
+        return rows(con, sql)
+
+
+@app.get("/api/players/{account_id}/partners")
+def player_partners(account_id: int) -> list[dict]:
+    """How a player fares with and without each teammate."""
+    with session() as con:
+        sql = f"""
+            WITH p AS ({players_cte(con)}),
+            mine AS (SELECT match_id, won FROM matches WHERE account_id = ?),
+            others AS (
+                SELECT o.account_id, o.won, mine.won AS my_won
+                FROM matches o
+                JOIN mine ON mine.match_id = o.match_id
+                WHERE o.account_id <> ?
+            ),
+            agg AS (
+                SELECT account_id,
+                       count(*) AS matches,
+                       sum(CASE WHEN won = my_won THEN 1 ELSE 0 END) AS together,
+                       sum(CASE WHEN won = my_won AND won THEN 1 ELSE 0 END) AS wins_together,
+                       sum(CASE WHEN won <> my_won THEN 1 ELSE 0 END) AS opponents,
+                       sum(CASE WHEN my_won THEN 1 ELSE 0 END) AS my_wins_with
+                FROM others GROUP BY 1
+            ),
+            total AS (
+                SELECT count(*) AS my_matches, sum(CASE WHEN won THEN 1 ELSE 0 END) AS my_wins
+                FROM mine
+            )
+            SELECT agg.account_id, p.personaname, p.avatarfull,
+                   agg.matches, agg.together, agg.wins_together, agg.opponents,
+                   round(agg.wins_together * 100.0 / nullif(agg.together, 0), 1)
+                       AS winrate_together,
+                   total.my_matches - agg.matches AS matches_without,
+                   round((total.my_wins - agg.my_wins_with) * 100.0
+                       / nullif(total.my_matches - agg.matches, 0), 1) AS winrate_without
+            FROM agg
+            CROSS JOIN total
+            LEFT JOIN p ON p.account_id = agg.account_id
+            WHERE agg.together > 0
+            ORDER BY agg.together DESC, winrate_together DESC NULLS LAST
+        """
+        return rows(con, sql, [account_id, account_id])
+
+
+@app.get("/api/players/{account_id}/trend")
+def player_trend(account_id: int) -> dict:
+    """Cumulative and rolling-20 winrate over a player's matches."""
+    with session() as con:
+        badge = opt(con, "player_rank_initial_display_rank", "NULL::INTEGER")
+        points = rows(
+            con,
+            f"""
+            SELECT match_id, epoch(start_time) AS start_time, won,
+                   round(avg(CASE WHEN won THEN 100.0 ELSE 0 END) OVER (
+                       ORDER BY start_time, match_id
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 1) AS winrate,
+                   round(avg(CASE WHEN won THEN 100.0 ELSE 0 END) OVER (
+                       ORDER BY start_time, match_id
+                       ROWS BETWEEN 19 PRECEDING AND CURRENT ROW), 1) AS form20,
+                   {badge}
+            FROM matches WHERE account_id = ?
+            ORDER BY start_time, match_id
+            """,
+            [account_id],
+        )
+        if not points:
+            raise HTTPException(status_code=404, detail="Unknown account id")
+    return {"account_id": account_id, "points": points}
+
+
+@app.get("/api/trend")
+def team_trend() -> list[dict]:
+    """Team winrate per month."""
+    with session() as con:
+        return rows(
+            con,
+            """
+            SELECT strftime(start_time, '%Y-%m') AS month,
+                   epoch(date_trunc('month', start_time)) AS month_epoch,
+                   count(*) AS matches,
+                   sum(CASE WHEN won THEN 1 ELSE 0 END) AS wins,
+                   round(sum(CASE WHEN won THEN 1 ELSE 0 END) * 100.0 / count(*), 1)
+                       AS winrate
+            FROM matches
+            GROUP BY 1, 2
+            ORDER BY 2
+            """,
+        )
 
 
 @app.get("/api/assets/heroes")
