@@ -117,13 +117,21 @@ Namen mit einer klaren Meldung ab.
 | `GET /api/health` | Status, Zeilenzahl, Schema-Version, letztes Match |
 | `GET /api/players` | Teamliste mit Avatar, Rang, Spielen, Siegen |
 | `GET /api/overview` | Teamvergleich: Winrate, KDA, GPM, Net Worth, Form der letzten 10 |
+| `GET /api/trend` | Team-Winrate und Matchanzahl pro Monat |
+| `GET /api/parties` | Duo-Statistik: Paare, gemeinsame Matches, Siege, Winrate, Gegeneinander |
 | `GET /api/players/{account_id}` | Profil mit Rang, Gesamtstats, Hero-Pool, Matches, Builds |
 | `GET /api/players/{account_id}/matches?limit=50` | Match-History |
 | `GET /api/players/{account_id}/heroes` | Stats pro Held |
 | `GET /api/players/{account_id}/builds?limit=10` | Zuletzt genutzte Builds (nur Shop-Items) |
+| `GET /api/players/{account_id}/partners` | Winrate mit und ohne jeden Teamkollegen |
+| `GET /api/players/{account_id}/trend` | Kumulative und rollende Winrate (letzte 20) pro Match |
 | `GET /api/heroes` | Team-Aggregat pro Held |
 | `GET /api/heroes/{hero_id}` | Rangliste der Spieler auf einem Helden |
-| `GET /api/matches/{match_id}` | Scoreboard aller Team-Konten in diesem Match |
+| `GET /api/matches/{match_id}` | Match-Detail: Meta, Team-Summen, Spieler-Stats, Items mit Kaufzeit |
+| `GET /api/info` | Programm- und Datenbank-Infos für die Einstellungen |
+| `GET /api/refresh` | Status des letzten Grabber-Laufs (läuft, Log, Exit-Code) |
+| `POST /api/refresh` | Startet den Grabber im Hintergrund (läuft schon → Status) |
+| `POST /api/refresh/cancel` | Bricht einen laufenden Grabber ab; Live-DB bleibt unverändert |
 | `GET /api/assets/heroes`, `GET /api/assets/ranks` | Gecachte Asset-Proxy-Calls |
 
 Fehlt die `matches`-Tabelle, antworten die Datenendpunkte mit `503` und einem
@@ -137,8 +145,75 @@ Hinweis, den Grabber zu starten.
 | `/compare` | Zwei Spieler im direkten Vergleich, Radar plus Kennzahlen |
 | `/heroes` | Alle spielbaren Helden als Raster, sortierbar |
 | `/heroes/:heroId` | Rangliste „Wer spielt ihn am besten?" |
-| `/players/:accountId` | Spielerprofil mit Stats, Hero-Pool, Match-History, Builds |
-| `/matches/:matchId` | Match-Detail mit beiden Teams |
+| `/parties` | Duo-Übersicht: wer mit wem spielt und wie oft gewinnt |
+| `/players/:accountId` | Spielerprofil mit Stats, Verlauf, Hero-Pool, Duos, Match-History, Builds |
+| `/matches/:matchId` | Match-Detail: Team-Summen, Vergleich, Aufstellung, Items pro Spieler |
+| `/settings` | Einstellungen: neue Matches laden, Programm- und Datenbank-Infos |
+
+Der Button **Aktualisieren** in der Seitenleiste lädt alle API-Daten der aktuellen
+Seite neu, ohne die Seite zu verlassen. Auf der Einstellungsseite startet
+**Neue Matches laden** den Grabber im Hintergrund.
+
+## Neue Matches laden
+
+`POST /api/refresh` startet `get_history.py` als Subprozess. DuckDB sperrt die
+Datenbankdatei prozessübergreifend, deshalb arbeitet der Grabber auf einer Kopie
+(`history.duckdb.refresh`), während die API weiter aus der alten Datei liest. Ist
+der Lauf erfolgreich, wird die Kopie atomar an die Stelle der Live-Datei gesetzt;
+die nächsten Anfragen sehen die neuen Daten. Schlägt der Lauf fehl, bleibt die
+alte Datenbank unverändert.
+
+Der Status (`GET /api/refresh`) enthält `running`, Start-/Endzeit, Exit-Code,
+Fehlermeldung, `cancelled` und die letzten Log-Zeilen. Die Einstellungsseite fragt
+ihn alle zwei Sekunden ab, zeigt den Fortschritt an und lädt die Daten nach
+Abschluss neu. Es läuft immer nur ein Grabber gleichzeitig. **Abbrechen**
+(`POST /api/refresh/cancel`) beendet den Subprozess; die Kopie wird verworfen und
+die Live-Datenbank bleibt unverändert.
+
+### Inkrementell über den Watermark
+
+Das Manifest ist nach `created_at` append-only: jede Datei hat ein `hi` (den
+Watermark, bis zu dem sie Daten enthält), `delta`/`residual`-Dateien tragen ihr
+Zeitfenster im Namen. Der Grabber merkt sich in `meta` den höchsten verarbeiteten
+`hi` (`watermark_hi`) und lädt nur Dateien mit höherem `hi`.
+
+Deckt die Summe der neuen `delta`/`residual`-Dateien `(watermark, watermark_hi]`
+lückenlos ab, werden **alle `base`-Dateien übersprungen** — auch nach einem
+Generationswechsel (`g3` → `g4`), denn die Generation ändert nur die Verpackung,
+nicht die Zeitachse. Nur wenn die Abdeckung eine Lücke hat (erster Lauf mit leerer
+Datenbank, oder länger offline als das Fold-Fenster), werden zusätzlich die
+`base`-Dateien mit `hi > watermark` gelesen. Bestehende Datenbanken ohne
+`watermark_hi` leiten den Watermark aus den Keys in `processed_files` ab (Ende des
+Delta-Fensters bzw. Fold-Zeit der Base-Datei), sodass auch der erste Lauf nach
+diesem Update nur die neuen Dateien lädt.
+
+## Duo-Statistik
+
+Die Spalte `team` ist nur bei Parquet-Zeilen gefüllt; History-Zeilen haben sie
+nicht. Ob zwei Team-Konten zusammen gespielt haben, wird deshalb aus `won`
+abgeleitet: gleiches Ergebnis im selben Match heißt gleiches Team,
+unterschiedliches Ergebnis heißt Gegner.
+
+`/api/parties` zählt pro Paar die gemeinsamen Matches auf derselben Seite
+(`together`), die Siege (`wins`) und die Matches gegeneinander (`opponents`).
+`/api/players/{account_id}/partners` stellt für jeden Teamkollegen die Winrate
+zusammen der Winrate ohne ihn gegenüber.
+
+## Verlauf
+
+`/api/players/{account_id}/trend` liefert pro Match die kumulative Winrate und
+die rollende Winrate der letzten 20 Spiele (Fensterfunktion in DuckDB).
+`/api/trend` fasst die Team-Winrate nach Monat zusammen. Beide speisen die
+Recharts-Diagramme auf Übersicht und Spielerprofil.
+
+## Match-Detail
+
+`/api/matches/{match_id}` liefert neben den Spieler-Stats die Team-Summen
+(Kills, Deaths, Assists, Net Worth, Ø GPM), die Ø-Ränge beider Teams, MVP-Ränge
+und die Item-Käufe mit Kauf- und Verkaufszeit. Items werden wie bei den Builds
+auf Shop-Items gefiltert. Fehlt `team` (History-Zeile), wird die Seite aus
+`winning_team` und `won` abgeleitet, damit auch History-Matches vollständig
+angezeigt werden.
 
 ## Bewertung auf der Heldenseite
 
@@ -171,6 +246,14 @@ sind bereits über `class_name` in den Asset-Daten aufgelöst.
 uv run ruff check .
 cd frontend && npm run lint && npm run build
 ```
+
+### CI
+
+`.github/workflows/ci.yml` läuft bei jedem Push auf `main` und `ai` sowie bei
+Pull Requests. Zwei Jobs:
+
+- **backend**: `uv sync --frozen`, `uv run ruff check .`, Import-Check von `main`
+- **frontend**: `npm ci`, `npm run lint`, `npm run build` (Node 22)
 
 ## Hinweis
 
