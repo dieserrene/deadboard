@@ -257,8 +257,9 @@ eine Bewertung" — versteckt wird niemand.
 ## Wiki: alle Formeln
 
 Jede Berechnung im Projekt (Hero-Bewertung, Kennzahlen, Rangverlauf, Rekorde,
-Items, Sessions, Match-Suche, Grabber, Formatierung) steht als kompaktes Wiki
-im Ordner [`wiki/`](wiki/Home.md). Einstieg: [`wiki/Home.md`](wiki/Home.md).
+Items, Sessions, Match-Suche, Grabber, Formatierung) steht im
+[GitHub-Wiki](https://github.com/dieserrene/deadboard/wiki). Einstieg:
+[Home](https://github.com/dieserrene/deadboard/wiki/Home).
 
 ## Helden-IDs
 
