@@ -327,6 +327,31 @@ def fetch_history(account_id: int) -> list[dict]:
     return response.json()
 
 
+def fetch_manifest() -> dict:
+    """Fetch the manifest and explain clearly when the URL is wrong or unreachable."""
+    try:
+        response = requests.get(MANIFEST_URL, timeout=REQUEST_TIMEOUT)
+    except requests.RequestException as exc:
+        sys.exit(f"Manifest konnte nicht geladen werden ({MANIFEST_URL}): {exc}")
+    if response.status_code != 200:
+        sys.exit(
+            f"Manifest-Abruf fehlgeschlagen: HTTP {response.status_code} für "
+            f"{MANIFEST_URL}. Prüfe MANIFEST_URL in .env "
+            "(aktuell: https://data.deadlock-api.com/v2/manifest.json)."
+        )
+    try:
+        manifest = response.json()
+    except ValueError:
+        sys.exit(
+            f"Manifest-Antwort ist kein JSON ({MANIFEST_URL}, "
+            f"Content-Type: {response.headers.get('content-type', '?')}). "
+            "Prüfe MANIFEST_URL in .env."
+        )
+    if "tables" not in manifest:
+        sys.exit(f"Manifest hat kein 'tables'-Feld ({MANIFEST_URL}).")
+    return manifest
+
+
 def mode_name(modes: dict[int, str], value: int) -> str:
     """Name of a game mode; an unknown id keeps its number instead of a wrong name."""
     return modes.get(value, f"Unknown({value})")
@@ -404,7 +429,7 @@ def main() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     # Fetch the manifest and pick the files newer than the stored watermark
-    manifest = requests.get(MANIFEST_URL, timeout=REQUEST_TIMEOUT).json()
+    manifest = fetch_manifest()
     base = manifest["public_url"].rstrip("/")
     table = manifest["tables"]["match_player"]
     ids = ", ".join(str(a) for a in ACCOUNT_IDS)
