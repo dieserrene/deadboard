@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 import requests
+from dotenv import dotenv_values
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -25,6 +26,13 @@ from accounts import AccountError, add_account, load_accounts, parse_account_id
 from db import db_manager
 
 BASE_DIR = Path(__file__).resolve().parent
+ENV_FILE = dotenv_values(BASE_DIR / ".env")
+
+
+def _env_file_value(name: str) -> str | None:
+    """Value from .env, so a stale shell export cannot override the project config."""
+    value = ENV_FILE.get(name)
+    return value if value else None
 
 
 def _app_version() -> str:
@@ -1912,6 +1920,11 @@ def _run_grabber() -> None:
         if live_wal.exists():
             shutil.copy2(live_wal, tmp_wal)
         env = os.environ.copy()
+        # The project's .env is authoritative for the grabber; a stale shell
+        # export (e.g. an old MANIFEST_URL) must not win over it.
+        for key, value in ENV_FILE.items():
+            if value:
+                env[key] = value
         env["DB_PATH"] = str(tmp)
         proc = subprocess.Popen(
             [sys.executable, str(BASE_DIR / "get_history.py")],
@@ -2009,9 +2022,8 @@ def app_info() -> dict:
         "version": APP_VERSION,
         "python": platform.python_version(),
         "duckdb": duckdb.__version__,
-        "manifest_url": os.getenv(
-            "MANIFEST_URL", "https://data.deadlock-api.com/v2/manifest.json"
-        ),
+        "manifest_url": _env_file_value("MANIFEST_URL")
+        or os.getenv("MANIFEST_URL", "https://data.deadlock-api.com/v2/manifest.json"),
         "db_path": str(db_path.relative_to(BASE_DIR))
         if db_path.is_relative_to(BASE_DIR)
         else str(db_path),
