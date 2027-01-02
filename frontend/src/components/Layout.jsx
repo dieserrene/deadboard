@@ -58,6 +58,12 @@ function Shell({ children }) {
           >
             Duos
           </NavLink>
+          <NavLink
+            to="/settings"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Einstellungen
+          </NavLink>
         </nav>
 
         <div className="rail-section">

@@ -1,17 +1,28 @@
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import threading
 import time
+from collections import deque
+from pathlib import Path
 from typing import Any
 
+import duckdb
 import requests
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from db import db_manager
 
+BASE_DIR = Path(__file__).resolve().parent
+APP_VERSION = "0.1.0"
 ASSETS_BASE = "https://api.deadlock-api.com/v1/assets"
 CACHE_TTL = 300
 _cache: dict[str, tuple[float, Any]] = {}
 
-app = FastAPI(title="Deadlock Team Dashboard", version="1.0.0")
+app = FastAPI(title="Deadlock Team Dashboard", version=APP_VERSION)
 
 app.add_middleware(
     CORSMiddleware,
@@ -870,3 +881,198 @@ def asset_heroes(language: str = "english") -> Any:
 @app.get("/api/assets/ranks")
 def asset_ranks() -> Any:
     return cached_json(f"{ASSETS_BASE}/ranks")
+
+
+# ---------- grabber refresh ----------
+
+_refresh_lock = threading.Lock()
+_refresh_state: dict[str, Any] = {
+    "running": False,
+    "started_at": None,
+    "finished_at": None,
+    "exit_code": None,
+    "error": None,
+    "cancelled": False,
+    "proc": None,
+    "log": deque(maxlen=200),
+}
+
+
+def _refresh_snapshot() -> dict:
+    """Caller must hold _refresh_lock."""
+    return {
+        "running": _refresh_state["running"],
+        "started_at": _refresh_state["started_at"],
+        "finished_at": _refresh_state["finished_at"],
+        "exit_code": _refresh_state["exit_code"],
+        "error": _refresh_state["error"],
+        "cancelled": _refresh_state["cancelled"],
+        "log": list(_refresh_state["log"]),
+    }
+
+
+def _append_log(line: str) -> None:
+    with _refresh_lock:
+        _refresh_state["log"].append(line)
+
+
+def _run_grabber() -> None:
+    """Run get_history.py against a copy of the DB, then swap it in.
+
+    DuckDB locks the database file across processes, so the grabber cannot
+    write to the live file while the API serves reads. It works on a copy and
+    replaces the live file atomically when it finishes.
+    """
+    live = db_manager.db_path
+    tmp = live.with_name(f"{live.name}.refresh")
+    tmp_wal = tmp.with_name(f"{tmp.name}.wal")
+    live_wal = live.with_name(f"{live.name}.wal")
+    exit_code = None
+    error = None
+    try:
+        if live.exists():
+            shutil.copy2(live, tmp)
+        if live_wal.exists():
+            shutil.copy2(live_wal, tmp_wal)
+        env = os.environ.copy()
+        env["DB_PATH"] = str(tmp)
+        proc = subprocess.Popen(
+            [sys.executable, str(BASE_DIR / "get_history.py")],
+            cwd=BASE_DIR,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        with _refresh_lock:
+            _refresh_state["proc"] = proc
+        for raw in proc.stdout:
+            for part in raw.replace("\r", "\n").splitlines():
+                part = part.strip()
+                # Drop the grabber's spinner frames; keep the "OK ..." result lines.
+                if not part or (" | Hits: " in part and " OK  " not in part):
+                    continue
+                _append_log(part)
+        exit_code = proc.wait()
+        if exit_code == 0:
+            os.replace(tmp, live)
+            if live_wal.exists():
+                live_wal.unlink()
+            if tmp_wal.exists():
+                tmp_wal.unlink()
+        elif _refresh_state["cancelled"]:
+            error = "Abgebrochen"
+        else:
+            error = f"Grabber beendet mit Code {exit_code}"
+    except Exception as exc:  # noqa: BLE001
+        error = f"{type(exc).__name__}: {exc}"
+    finally:
+        for leftover in (tmp, tmp_wal):
+            if leftover.exists():
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+        with _refresh_lock:
+            _refresh_state["running"] = False
+            _refresh_state["finished_at"] = time.time()
+            _refresh_state["exit_code"] = exit_code
+            _refresh_state["error"] = error
+            _refresh_state["proc"] = None
+
+
+@app.post("/api/refresh")
+def start_refresh() -> dict:
+    """Start the grabber in the background to fetch new matches."""
+    with _refresh_lock:
+        if _refresh_state["running"]:
+            return {"started": False, **_refresh_snapshot()}
+        _refresh_state["running"] = True
+        _refresh_state["started_at"] = time.time()
+        _refresh_state["finished_at"] = None
+        _refresh_state["exit_code"] = None
+        _refresh_state["error"] = None
+        _refresh_state["cancelled"] = False
+        _refresh_state["log"].clear()
+        snapshot = _refresh_snapshot()
+    threading.Thread(target=_run_grabber, daemon=True).start()
+    return {"started": True, **snapshot}
+
+
+@app.post("/api/refresh/cancel")
+def cancel_refresh() -> dict:
+    """Stop a running grabber; the live database stays unchanged."""
+    with _refresh_lock:
+        proc = _refresh_state["proc"]
+        if not _refresh_state["running"] or proc is None:
+            return {"cancelled": False, **_refresh_snapshot()}
+        _refresh_state["cancelled"] = True
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    with _refresh_lock:
+        return {"cancelled": True, **_refresh_snapshot()}
+
+
+@app.get("/api/refresh")
+def refresh_status() -> dict:
+    with _refresh_lock:
+        return _refresh_snapshot()
+
+
+@app.get("/api/info")
+def app_info() -> dict:
+    """Program and database metadata for the settings page."""
+    db_path = db_manager.db_path
+    info: dict[str, Any] = {
+        "name": "Deadlock Team Dashboard",
+        "version": APP_VERSION,
+        "python": platform.python_version(),
+        "duckdb": duckdb.__version__,
+        "manifest_url": os.getenv(
+            "MANIFEST_URL", "https://data.deadlock-api.com/v2/manifest.json"
+        ),
+        "db_path": str(db_path.relative_to(BASE_DIR))
+        if db_path.is_relative_to(BASE_DIR)
+        else str(db_path),
+        "db_exists": db_manager.exists(),
+        "db_size_bytes": db_path.stat().st_size if db_manager.exists() else None,
+        "schema_version": None,
+        "matches": None,
+        "players": None,
+        "processed_files": None,
+        "account_count": None,
+        "first_match": None,
+        "last_match": None,
+    }
+    if db_manager.exists():
+        try:
+            with db_manager.session() as con:
+                if has_table(con, "matches"):
+                    info["matches"] = con.execute("SELECT count(*) FROM matches").fetchone()[0]
+                    info["account_count"] = con.execute(
+                        "SELECT count(DISTINCT account_id) FROM matches"
+                    ).fetchone()[0]
+                    info["first_match"] = con.execute(
+                        "SELECT epoch(min(start_time)) FROM matches"
+                    ).fetchone()[0]
+                    info["last_match"] = con.execute(
+                        "SELECT epoch(max(start_time)) FROM matches"
+                    ).fetchone()[0]
+                if has_table(con, "players"):
+                    info["players"] = con.execute("SELECT count(*) FROM players").fetchone()[0]
+                if has_table(con, "processed_files"):
+                    info["processed_files"] = con.execute(
+                        "SELECT count(*) FROM processed_files"
+                    ).fetchone()[0]
+                if has_table(con, "meta"):
+                    row = con.execute(
+                        "SELECT value FROM meta WHERE key = 'schema_version'"
+                    ).fetchone()
+                    info["schema_version"] = row[0] if row else None
+        except duckdb.Error as exc:
+            info["db_error"] = str(exc)
+    return info

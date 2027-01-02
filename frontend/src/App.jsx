@@ -8,6 +8,7 @@ import Match from './pages/Match'
 import Overview from './pages/Overview'
 import Parties from './pages/Parties'
 import Player from './pages/Player'
+import Settings from './pages/Settings'
 import './App.css'
 
 function NotFound() {
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/heroes" element={<Heroes />} />
           <Route path="/heroes/:heroId" element={<HeroDetail />} />
           <Route path="/parties" element={<Parties />} />
+          <Route path="/settings" element={<Settings />} />
           <Route path="/players/:accountId" element={<Player />} />
           <Route path="/matches/:matchId" element={<Match />} />
           <Route path="*" element={<NotFound />} />
