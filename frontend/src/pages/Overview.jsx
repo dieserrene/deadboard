@@ -5,6 +5,7 @@ import FormStrip from '../components/FormStrip'
 import Panel from '../components/Panel'
 import RankBadge from '../components/RankBadge'
 import StatCard from '../components/StatCard'
+import { TeamTrendChart } from '../components/TrendChart'
 import WinrateBar from '../components/WinrateBar'
 import { fmtDecimal, fmtDuration, fmtInt, fmtRelative } from '../lib/format'
 
@@ -26,6 +27,7 @@ function sortValue(player, key) {
 
 export default function Overview() {
   const { data, error, loading } = useApi('/overview')
+  const { data: trend } = useApi('/trend')
   const [sort, setSort] = useState({ key: 'winrate', dir: 'desc' })
 
   const players = useMemo(() => {
@@ -88,6 +90,10 @@ export default function Overview() {
         <StatCard label="Ø GPM" value={fmtInt(team.avg_gpm)} hint="Gold pro Minute" />
         <StatCard label="Ø Matchdauer" value={fmtDuration(team.avg_duration)} hint="Minuten" />
       </div>
+
+      <Panel eyebrow="Verlauf" title="Winrate pro Monat">
+        <TeamTrendChart months={trend} />
+      </Panel>
 
       <Panel
         eyebrow="Direktvergleich"

@@ -50,6 +50,12 @@ export default function Layout({ children }) {
           >
             Helden
           </NavLink>
+          <NavLink
+            to="/parties"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Duos
+          </NavLink>
         </nav>
 
         <div className="rail-section">

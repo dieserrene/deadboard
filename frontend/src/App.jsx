@@ -6,6 +6,7 @@ import HeroDetail from './pages/HeroDetail'
 import Heroes from './pages/Heroes'
 import Match from './pages/Match'
 import Overview from './pages/Overview'
+import Parties from './pages/Parties'
 import Player from './pages/Player'
 import './App.css'
 
@@ -29,6 +30,7 @@ export default function App() {
           <Route path="/compare" element={<Compare />} />
           <Route path="/heroes" element={<Heroes />} />
           <Route path="/heroes/:heroId" element={<HeroDetail />} />
+          <Route path="/parties" element={<Parties />} />
           <Route path="/players/:accountId" element={<Player />} />
           <Route path="/matches/:matchId" element={<Match />} />
           <Route path="*" element={<NotFound />} />

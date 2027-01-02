@@ -6,11 +6,15 @@ import MatchTable from '../components/MatchTable'
 import Panel from '../components/Panel'
 import RankBadge from '../components/RankBadge'
 import StatCard from '../components/StatCard'
+import { PlayerTrendChart } from '../components/TrendChart'
+import WinrateBar from '../components/WinrateBar'
 import { fmtDate, fmtDecimal, fmtDuration, fmtInt, fmtRelative } from '../lib/format'
 
 export default function Player() {
   const { accountId } = useParams()
   const { data, error, loading } = useApi(`/players/${accountId}`)
+  const { data: trend } = useApi(`/players/${accountId}/trend`)
+  const { data: partners } = useApi(`/players/${accountId}/partners`)
 
   if (loading) return <p className="state">Lade Spielerprofil …</p>
   if (error) {
@@ -61,8 +65,67 @@ export default function Player() {
         <StatCard label="Ø Dauer" value={fmtDuration(player.avg_duration)} hint="pro Match" />
       </div>
 
+      <Panel eyebrow="Verlauf" title="Winrate über die Zeit">
+        <PlayerTrendChart points={trend?.points} />
+      </Panel>
+
       <Panel eyebrow="Heldenspektrum" title="Hero-Pool">
         <HeroPool heroes={data.heroes} limit={8} />
+      </Panel>
+
+      <Panel eyebrow="Duos" title="Mit wem spielt er?">
+        {partners?.length ? (
+          <div className="table-wrap">
+            <table className="table table--partners">
+              <thead>
+                <tr>
+                  <th scope="col">Partner</th>
+                  <th scope="col" className="is-num">
+                    Zusammen
+                  </th>
+                  <th scope="col">Winrate zusammen</th>
+                  <th scope="col" className="is-num">
+                    Ohne ihn
+                  </th>
+                  <th scope="col">Winrate ohne ihn</th>
+                </tr>
+              </thead>
+              <tbody>
+                {partners.map((partner) => (
+                  <tr key={partner.account_id}>
+                    <td>
+                      <Link to={`/players/${partner.account_id}`} className="ledger-player">
+                        {partner.avatarfull ? (
+                          <img
+                            className="ledger-avatar"
+                            src={partner.avatarfull}
+                            alt=""
+                            loading="lazy"
+                          />
+                        ) : (
+                          <span className="ledger-avatar ledger-avatar--empty" aria-hidden="true" />
+                        )}
+                        <span className="ledger-name">
+                          {partner.personaname ?? partner.account_id}
+                        </span>
+                      </Link>
+                    </td>
+                    <td className="is-num num">{fmtInt(partner.together)}</td>
+                    <td>
+                      <WinrateBar value={partner.winrate_together} width={90} />
+                    </td>
+                    <td className="is-num num">{fmtInt(partner.matches_without)}</td>
+                    <td>
+                      <WinrateBar value={partner.winrate_without} width={90} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="empty">Keine gemeinsamen Matches mit anderen Team-Konten.</p>
+        )}
       </Panel>
 
       <Panel

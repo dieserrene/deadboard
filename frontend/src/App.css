@@ -1137,6 +1137,66 @@
   }
 }
 
+/* ---------- charts ---------- */
+
+.chart {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chart-tip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  font-size: 12px;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  color: var(--bone);
+}
+
+.chart-tip-title {
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.chart-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-tip-swatch {
+  width: 8px;
+  height: 8px;
+  display: block;
+}
+
+.chart-tip-name {
+  color: var(--muted);
+}
+
+.chart-tip-value {
+  margin-left: auto;
+  font-family: var(--mono);
+}
+
+.chart-tip-value.is-win {
+  color: var(--verdigris);
+}
+
+.chart-tip-value.is-loss {
+  color: var(--oxblood);
+}
+
+.legend-swatch--muted {
+  background: rgba(139, 132, 150, 0.45);
+}
+
 /* ---------- match detail ---------- */
 
 .team-grid {
@@ -1329,4 +1389,32 @@
 .match-item-time {
   font-size: 10px;
   color: var(--muted-2);
+}
+
+/* ---------- parties ---------- */
+
+.pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pair-amp {
+  font-size: 13px;
+  color: var(--brass);
+}
+
+.table--parties td {
+  vertical-align: middle;
+}
+
+@media (max-width: 860px) {
+  .rail-refresh {
+    margin-top: 0;
+  }
+
+  .team-card-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
