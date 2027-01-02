@@ -1,3 +1,4 @@
+import calendar
 import datetime
 import os
 import re
@@ -160,11 +161,82 @@ def ensure_schema(con: duckdb.DuckDBPyConnection) -> None:
         )
         """
     )
+    con.execute("ALTER TABLE processed_files ADD COLUMN IF NOT EXISTS hi BIGINT")
     # `source` arrived after the first release: migrate instead of rebuilding
     if table_exists(con, "matches"):
         con.execute(
             "ALTER TABLE matches ADD COLUMN IF NOT EXISTS source VARCHAR DEFAULT 'parquet'"
         )
+
+
+def parse_ts(text: str) -> int:
+    """Epoch seconds of a manifest timestamp like 20261227T101500Z."""
+    return calendar.timegm(time.strptime(text, "%Y%m%dT%H%M%SZ"))
+
+
+def file_window(key: str) -> tuple[int, int] | None:
+    """Start and end of a delta/residual file's time window, taken from its key."""
+    match = re.search(r"/(\d{8}T\d{6}Z)-(\d{8}T\d{6}Z)-[0-9a-f]+\.vortex$", key)
+    if not match:
+        return None
+    return parse_ts(match.group(1)), parse_ts(match.group(2))
+
+
+def stored_watermark(con: duckdb.DuckDBPyConnection) -> int:
+    """Highest manifest watermark already in the database.
+
+    The manifest is append-only by `created_at` (`hi`), so this watermark says
+    which files are already stored regardless of the generation they came from.
+    Older databases have no watermark yet: derive it from the keys of the files
+    they processed (incremental keys end with their window, base keys start with
+    their fold time).
+    """
+    row = con.execute("SELECT value FROM meta WHERE key = 'watermark_hi'").fetchone()
+    if row:
+        return int(row[0])
+    best = 0
+    for (key,) in con.execute("SELECT source_key FROM processed_files").fetchall():
+        window = file_window(key)
+        if window:
+            best = max(best, window[1])
+            continue
+        match = re.search(r"/(\d{8}T\d{6}Z)-[0-9a-f]+-\d+\.vortex$", key)
+        if match:
+            best = max(best, parse_ts(match.group(1)))
+    return best
+
+
+def select_files(table: dict, watermark: int) -> tuple[list[dict], bool]:
+    """Pick the manifest files to process; return (files, full_scan).
+
+    Incremental delta/residual files newer than the watermark cover the gap.
+    Base snapshots are only needed when that coverage is incomplete: on the
+    first run, or after being offline longer than the fold window. A generation
+    change alone does not force a full scan.
+    """
+    gen = table.get("generation", 0)
+    files = [f for f in table["files"] if f.get("generation", 0) == gen]
+    incremental = sorted(
+        (
+            f
+            for f in files
+            if f.get("kind") in ("delta", "residual") and f.get("hi", 0) > watermark
+        ),
+        key=lambda f: f["hi"],
+    )
+    target = table.get("watermark_hi") or max((f.get("hi", 0) for f in files), default=0)
+    covered = watermark
+    complete = bool(incremental)
+    for file in incremental:
+        window = file_window(file["key"])
+        if window is None or window[0] > covered:
+            complete = False
+            break
+        covered = max(covered, window[1], file["hi"])
+    if complete and covered >= target:
+        return incremental, False
+    base = [f for f in files if f.get("kind") == "base" and f.get("hi", 0) > watermark]
+    return base + incremental, True
 
 
 def read_files(paths: list[str]) -> str:
@@ -329,12 +401,10 @@ class Spinner:
 def main() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    # Fetch the manifest and collect the current-generation match_player files
+    # Fetch the manifest and pick the files newer than the stored watermark
     manifest = requests.get(MANIFEST_URL, timeout=REQUEST_TIMEOUT).json()
     base = manifest["public_url"].rstrip("/")
     table = manifest["tables"]["match_player"]
-    gen = table.get("generation", 0)
-    keys = sorted(f["key"] for f in table["files"] if f.get("generation", 0) == gen)
     ids = ", ".join(str(a) for a in ACCOUNT_IDS)
 
     con = duckdb.connect(str(DB_PATH))
@@ -343,22 +413,25 @@ def main() -> None:
 
     profiles = sync_profiles(con, manifest, base, ids)
 
-    done = {
-        r[0] for r in con.execute("SELECT source_key FROM processed_files").fetchall()
-    }
-    todo = [k for k in keys if k not in done]
+    watermark = stored_watermark(con)
+    todo, full_scan = select_files(table, watermark)
 
     print(f"Database: {DB_PATH}")
     print(f"Account IDs: {ACCOUNT_IDS}")
     print(f"Profiles synced: {profiles}")
-    print(f"Files total: {len(keys)} | already done: {len(done)} | remaining: {len(todo)}\n")
+    print(
+        f"Watermark: {watermark} -> {table.get('watermark_hi', '?')} | "
+        f"files to process: {len(todo)} ({'full scan' if full_scan else 'incremental'})\n"
+    )
 
     total_rows = scalar(con, "SELECT count(*) FROM matches") if table_exists(con, "matches") else 0
     t0 = time.time()
     durations: list[float] = []
 
     try:
-        for i, key in enumerate(todo, 1):
+        for i, file in enumerate(todo, 1):
+            key = file["key"]
+            hi = int(file.get("hi", 0))
             short = key.split("match_player/")[-1]
             # Rough ETA based on the average duration so far
             eta = (
@@ -374,14 +447,20 @@ def main() -> None:
             """
             start = time.time()
             with Spinner(prefix):
-                # One transaction per file: data and registry entry stay consistent
+                # One transaction per file: data, registry and watermark stay consistent
                 con.execute("BEGIN")
                 n = insert_matches(con, query, source="parquet")
                 con.execute(
-                    "INSERT INTO processed_files (source_key, row_count, seconds) VALUES (?, ?, ?)",
-                    [key, n, time.time() - start],
+                    "INSERT OR REPLACE INTO processed_files "
+                    "(source_key, row_count, seconds, hi) VALUES (?, ?, ?, ?)",
+                    [key, n, time.time() - start, hi],
+                )
+                con.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('watermark_hi', ?)",
+                    [str(max(watermark, hi))],
                 )
                 con.execute("COMMIT")
+            watermark = max(watermark, hi)
             took = time.time() - start
             durations.append(took)
             total_rows += n
