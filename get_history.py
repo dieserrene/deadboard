@@ -11,6 +11,8 @@ import duckdb
 import requests
 from dotenv import load_dotenv
 
+from accounts import account_ids
+
 BASE_DIR = Path(__file__).parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -42,11 +44,11 @@ def require_columns(name: str) -> list[str]:
     return columns
 
 
-ACCOUNT_IDS = [
-    int(line.split("#", 1)[0].strip())
-    for line in require("ACCOUNT_IDS").replace(",", "\n").splitlines()
-    if line.split("#", 1)[0].strip()
-]
+ACCOUNT_IDS = account_ids()
+if not ACCOUNT_IDS:
+    sys.exit(
+        "No accounts configured. Add one in the settings page or set ACCOUNT_IDS in .env."
+    )
 DB_PATH = BASE_DIR / os.getenv("DB_PATH", "data/history.duckdb")
 MANIFEST_URL = os.getenv(
     "MANIFEST_URL", "https://data.deadlock-api.com/v2/manifest.json"

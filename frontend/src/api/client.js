@@ -43,8 +43,13 @@ export async function apiGet(path, signal) {
   return parseResponse(response)
 }
 
-export async function apiPost(path) {
-  const response = await fetch(`${BASE}${path}`, { method: 'POST' })
+export async function apiPost(path, body) {
+  const options = { method: 'POST' }
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' }
+    options.body = JSON.stringify(body)
+  }
+  const response = await fetch(`${BASE}${path}`, options)
   return parseResponse(response)
 }
 

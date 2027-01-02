@@ -11,3 +11,11 @@ export function decodeRankBadge(badge) {
   if (tier > MAX_TIER || !SUBRANKS[subrank - 1]) return null
   return { tier, subrank }
 }
+
+export function rankLabel(badge, ranks) {
+  const info = decodeRankBadge(badge)
+  if (!info) return 'Unranked'
+  const tier = (ranks ?? []).find((entry) => entry.tier === info.tier)
+  const name = tier?.name ?? `Badge ${badge}`
+  return `${name} ${SUBRANKS[info.subrank - 1]}`
+}

@@ -5,16 +5,23 @@ import ItemBuild from '../components/ItemBuild'
 import MatchTable from '../components/MatchTable'
 import Panel from '../components/Panel'
 import RankBadge from '../components/RankBadge'
+import RankChart from '../components/RankChart'
 import StatCard from '../components/StatCard'
 import { PlayerTrendChart } from '../components/TrendChart'
 import WinrateBar from '../components/WinrateBar'
 import { fmtDate, fmtDecimal, fmtDuration, fmtInt, fmtRelative } from '../lib/format'
+
+function fmtDelta(value) {
+  if (value === null || value === undefined) return '—'
+  return `${value >= 0 ? '+' : ''}${fmtInt(value)}`
+}
 
 export default function Player() {
   const { accountId } = useParams()
   const { data, error, loading } = useApi(`/players/${accountId}`)
   const { data: trend } = useApi(`/players/${accountId}/trend`)
   const { data: partners } = useApi(`/players/${accountId}/partners`)
+  const { data: rankHistory } = useApi(`/players/${accountId}/rank-history`)
 
   if (loading) return <p className="state">Lade Spielerprofil …</p>
   if (error) {
@@ -67,6 +74,80 @@ export default function Player() {
 
       <Panel eyebrow="Verlauf" title="Winrate über die Zeit">
         <PlayerTrendChart points={trend?.points} />
+      </Panel>
+
+      <Panel eyebrow="Rangverlauf" title="Rang und Fortschritt">
+        {rankHistory?.points?.length ? (
+          <>
+            <RankChart
+              series={[
+                {
+                  account_id: player.account_id,
+                  personaname: name,
+                  points: rankHistory.points,
+                },
+              ]}
+              height={260}
+            />
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th scope="col">Datum</th>
+                    <th scope="col">Ergebnis</th>
+                    <th scope="col">Rang</th>
+                    <th scope="col" className="is-num">
+                      Fortschritt
+                    </th>
+                    <th scope="col" className="is-num">
+                      Delta
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {[...rankHistory.points]
+                    .reverse()
+                    .slice(0, 10)
+                    .map((point) => (
+                      <tr key={point.match_id}>
+                        <td>
+                          <Link to={`/matches/${point.match_id}`} className="num">
+                            {fmtDate(point.start_time)}
+                          </Link>
+                        </td>
+                        <td>
+                          <span className={`result${point.won ? ' is-win' : ' is-loss'}`}>
+                            {point.won ? 'Sieg' : 'Niederlage'}
+                          </span>
+                        </td>
+                        <td>
+                          <RankBadge badge={point.badge} size="sm" />
+                        </td>
+                        <td className="is-num num">
+                          {point.flat_progress === null ? '—' : fmtInt(point.flat_progress)}
+                        </td>
+                        <td
+                          className={`is-num num${
+                            point.delta > 0
+                              ? ' delta-up'
+                              : point.delta < 0
+                                ? ' delta-down'
+                                : ''
+                          }`}
+                        >
+                          {fmtDelta(point.delta)}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <p className="empty">
+            Noch keine Rangdaten. Rangfortschritt kommt nur aus Ranked-Matches im Dump.
+          </p>
+        )}
       </Panel>
 
       <Panel eyebrow="Heldenspektrum" title="Hero-Pool">

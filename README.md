@@ -25,9 +25,13 @@ FastAPI-Backend aggregiert sie und ein React-Frontend stellt sie mit den
 cp .env.example .env
 ```
 
-In `.env` die Steam-IDs im ID3-Format eintragen, eine pro Zeile oder
-kommagetrennt in `ACCOUNT_IDS` (Kommentare mit `#` sind erlaubt). Alles Weitere
-steht dort kommentiert.
+Die Team-Konten stehen in `data/accounts.json` und lassen sich in der App unter
+**Einstellungen → Konten hinzufügen** pflegen. Benötigt wird die 32-Bit-Account-ID
+(SteamID3 ohne `[U:1:…]`, z. B. `235303166`); auf <https://steamid.io/> ablesbar.
+SteamID64, `[U:1:…]` und Profil-URLs werden ebenfalls erkannt. Fehlt die Datei,
+legt der erste Zugriff sie aus `ACCOUNT_IDS` in `.env` an (Kommentare wie
+`235303166 # rene` werden als Name übernommen). Alles Weitere steht in `.env`
+kommentiert.
 
 ```bash
 uv sync
@@ -110,12 +114,25 @@ die Terminalgröße, und `load_dotenv` überschreibt vorhandene Umgebungsvariabl
 nicht. Der Grabber prüft die Spaltenliste beim Start und bricht bei ungültigen
 Namen mit einer klaren Meldung ab.
 
+### Dump-Spalten
+
+Der Dump hat 166 Spalten im `match_player`-Schema; aktiv geladen werden 35 laut
+`MATCH_COLUMNS`. Die vollständige Gegenüberstellung mit Typ und Kommentar steht in
+[`docs/dump-columns.md`](docs/dump-columns.md). Die fehlenden Spalten sind
+überwiegend große Arrays (`stats.*`, `objectives.*`, `death_details.*`), die die
+Datenbank stark aufblähen würden. Für den Rangverlauf wären zusätzlich
+`player_rank_initial_flat_progress` und `player_rank_desired_progress_change`
+interessant; sie fehlen in der aktuellen Spaltenliste, die Endpunkte fallen
+entsprechend auf den Delta zum vorherigen Match zurück.
+
 ## API
 
 | Endpunkt | Inhalt |
 |---|---|
 | `GET /api/health` | Status, Zeilenzahl, Schema-Version, letztes Match |
 | `GET /api/players` | Teamliste mit Avatar, Rang, Spielen, Siegen |
+| `GET /api/accounts` | Konfigurierte Team-Konten aus `data/accounts.json` mit Profil und Matchzahl |
+| `POST /api/accounts` | Konto hinzufügen (`{"account_id": "235303166"}`); prüft die ID gegen deadlock-api |
 | `GET /api/overview` | Teamvergleich: Winrate, KDA, GPM, Net Worth, Form der letzten 10 |
 | `GET /api/trend` | Team-Winrate und Matchanzahl pro Monat |
 | `GET /api/parties` | Duo-Statistik: Paare, gemeinsame Matches, Siege, Winrate, Gegeneinander |
@@ -125,6 +142,13 @@ Namen mit einer klaren Meldung ab.
 | `GET /api/players/{account_id}/builds?limit=10` | Zuletzt genutzte Builds (nur Shop-Items) |
 | `GET /api/players/{account_id}/partners` | Winrate mit und ohne jeden Teamkollegen |
 | `GET /api/players/{account_id}/trend` | Kumulative und rollende Winrate (letzte 20) pro Match |
+| `GET /api/players/{account_id}/rank-history` | Rang, Ladder-Fortschritt und Delta pro Ranked-Match |
+| `GET /api/ranks` | Aktueller Rang und Rangverlauf aller Team-Konten |
+| `GET /api/records` | Rekorde: Einzelleistungen, Serien, Match-Extreme |
+| `GET /api/matches` | Match-Suche mit Filtern (Spieler, Held, Modus, Ergebnis, Party, Zeitraum, Suche) |
+| `GET /api/matches/filters` | Verfügbare Filterwerte für die Match-Suche |
+| `GET /api/items` | Itemanalyse: Käufe, Winrate, Kaufzeit, verkauft/behalten |
+| `GET /api/sessions` | Session-Analyse: Spielabende, Muster nach Sieg/Niederlage, Tageszeit |
 | `GET /api/heroes` | Team-Aggregat pro Held |
 | `GET /api/heroes/{hero_id}` | Rangliste der Spieler auf einem Helden |
 | `GET /api/matches/{match_id}` | Match-Detail: Meta, Team-Summen, Spieler-Stats, Items mit Kaufzeit |
@@ -132,7 +156,7 @@ Namen mit einer klaren Meldung ab.
 | `GET /api/refresh` | Status des letzten Grabber-Laufs (läuft, Log, Exit-Code) |
 | `POST /api/refresh` | Startet den Grabber im Hintergrund (läuft schon → Status) |
 | `POST /api/refresh/cancel` | Bricht einen laufenden Grabber ab; Live-DB bleibt unverändert |
-| `GET /api/assets/heroes`, `GET /api/assets/ranks` | Gecachte Asset-Proxy-Calls |
+| `GET /api/assets/heroes`, `GET /api/assets/ranks`, `GET /api/assets/items` | Gecachte Asset-Proxy-Calls |
 
 Fehlt die `matches`-Tabelle, antworten die Datenendpunkte mit `503` und einem
 Hinweis, den Grabber zu starten.
@@ -146,9 +170,14 @@ Hinweis, den Grabber zu starten.
 | `/heroes` | Alle spielbaren Helden als Raster, sortierbar |
 | `/heroes/:heroId` | Rangliste „Wer spielt ihn am besten?" |
 | `/parties` | Duo-Übersicht: wer mit wem spielt und wie oft gewinnt |
-| `/players/:accountId` | Spielerprofil mit Stats, Verlauf, Hero-Pool, Duos, Match-History, Builds |
+| `/ranks` | Rangverlauf: Fortschritt über die Zeit und aktueller Stand pro Spieler |
+| `/records` | Rekorde: Bestenlisten für Einzelleistungen, Serien und Match-Extreme |
+| `/matches` | Match-Suche mit Filtern und Pagination |
+| `/items` | Itemanalyse: Käufe, Winrate, Kaufzeit, verkauft/behalten |
+| `/sessions` | Session-Analyse: Spielabende, Muster, Tageszeit und Wochentag |
+| `/players/:accountId` | Spielerprofil mit Stats, Verlauf, Rangverlauf, Hero-Pool, Duos, Match-History, Builds |
 | `/matches/:matchId` | Match-Detail: Team-Summen, Vergleich, Aufstellung, Items pro Spieler |
-| `/settings` | Einstellungen: neue Matches laden, Programm- und Datenbank-Infos |
+| `/settings` | Einstellungen: neue Matches laden, Team-Konten hinzufügen, Programm- und Datenbank-Infos |
 
 Der Button **Aktualisieren** in der Seitenleiste lädt alle API-Daten der aktuellen
 Seite neu, ohne die Seite zu verlassen. Auf der Einstellungsseite startet
@@ -241,6 +270,10 @@ Neon-Prime-Zeit (Gigawatt → Seven, Familiar → Rem, Bookworm → Paige und we
 sind bereits über `class_name` in den Asset-Daten aufgelöst.
 
 ## Entwicklung
+
+Die Programmversion steht nur in `pyproject.toml`; Backend und Einstellungsseite
+lesen sie von dort (`/api/info`). Die Schema-Version der Datenbank in
+`get_history.py` ist davon unabhängig.
 
 ```bash
 uv run ruff check .

@@ -59,6 +59,37 @@ function Shell({ children }) {
             Duos
           </NavLink>
           <NavLink
+            to="/ranks"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Rangverlauf
+          </NavLink>
+          <NavLink
+            to="/records"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Rekorde
+          </NavLink>
+          <NavLink
+            to="/matches"
+            end
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Matches
+          </NavLink>
+          <NavLink
+            to="/items"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Items
+          </NavLink>
+          <NavLink
+            to="/sessions"
+            className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
+          >
+            Sessions
+          </NavLink>
+          <NavLink
             to="/settings"
             className={({ isActive }) => `rail-link${isActive ? ' is-active' : ''}`}
           >

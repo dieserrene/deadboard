@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiGet, apiPost, useApi, useRefresh } from '../api/client'
 import Panel from '../components/Panel'
 import StatCard from '../components/StatCard'
-import { fmtDateTime, fmtDuration, fmtInt, fmtRelative } from '../lib/format'
+import { fmtDate, fmtDateTime, fmtDuration, fmtInt, fmtRelative } from '../lib/format'
 
 function fmtBytes(bytes) {
   if (bytes === null || bytes === undefined) return '—'
@@ -162,6 +162,139 @@ function RefreshPanel() {
   )
 }
 
+function AccountsPanel() {
+  const { refresh } = useRefresh()
+  const { data, loading, error } = useApi('/accounts')
+  const [value, setValue] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState(null)
+  const [message, setMessage] = useState(null)
+
+  async function submit(event) {
+    event.preventDefault()
+    const raw = value.trim()
+    if (!raw) {
+      setFormError('Bitte eine Account-ID eingeben.')
+      return
+    }
+    setSubmitting(true)
+    setFormError(null)
+    setMessage(null)
+    try {
+      const result = await apiPost('/accounts', { account_id: raw })
+      const account = result.account
+      setValue('')
+      setMessage(
+        `${account.personaname ?? 'Konto'} (${account.account_id}) wurde hinzugefügt. ` +
+          'Starte „Neue Matches laden“, damit Profil und Matches geladen werden.',
+      )
+      refresh()
+    } catch (err) {
+      setFormError(err.message)
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const accounts = data?.accounts ?? []
+
+  return (
+    <Panel eyebrow="Team-Konten" title="Konten hinzufügen">
+      <p className="panel-prose">
+        Die Konten stehen in <code>data/accounts.json</code>. Der Grabber lädt Matches
+        und Profile für alle hier eingetragenen Konten; ein neues Konto erscheint nach
+        dem nächsten Lauf in der Seitenleiste.
+      </p>
+
+      <form className="account-form" onSubmit={submit}>
+        <label className="filter-field account-field">
+          <span className="eyebrow">Account-ID</span>
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="z. B. 235303166"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            disabled={submitting}
+          />
+        </label>
+        <button type="submit" className="btn-primary" disabled={submitting}>
+          {submitting ? 'Prüfe ...' : 'Konto hinzufügen'}
+        </button>
+      </form>
+
+      <p className="account-help">
+        Benötigt wird die <strong>32-Bit-Account-ID</strong> (SteamID3 ohne{' '}
+        <code>[U:1:…]</code>), z. B. <code>235303166</code>. Auf{' '}
+        <a href="https://steamid.io/" target="_blank" rel="noreferrer">
+          steamid.io
+        </a>{' '}
+        die Profil-URL oder SteamID64 eingeben und die angezeigte Account-ID übernehmen.
+        SteamID64 (<code>76561198…</code>), <code>[U:1:…]</code> und Profil-URLs werden
+        hier auch direkt erkannt.
+      </p>
+
+      {formError ? <p className="refresh-error">{formError}</p> : null}
+      {message ? <p className="account-success">{message}</p> : null}
+
+      {loading ? (
+        <p className="empty">Lade Konten ...</p>
+      ) : error ? (
+        <p className="empty">{error.message}</p>
+      ) : accounts.length ? (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Konto</th>
+                <th scope="col">Account-ID</th>
+                <th scope="col" className="is-num">
+                  Matches
+                </th>
+                <th scope="col">Hinzugefügt</th>
+              </tr>
+            </thead>
+            <tbody>
+              {accounts.map((account) => (
+                <tr key={account.account_id}>
+                  <td>
+                    <span className="ledger-player">
+                      {account.avatarfull ? (
+                        <img
+                          className="ledger-avatar"
+                          src={account.avatarfull}
+                          alt=""
+                          loading="lazy"
+                        />
+                      ) : (
+                        <span
+                          className="ledger-avatar ledger-avatar--empty"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="ledger-name">
+                        {account.personaname ?? account.name ?? 'Unbekannt'}
+                      </span>
+                    </span>
+                  </td>
+                  <td className="num">{account.account_id}</td>
+                  <td className="is-num num">{fmtInt(account.matches)}</td>
+                  <td className="num">
+                    {account.added_at ? fmtDate(Date.parse(account.added_at) / 1000) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p className="empty">Noch keine Konten eingetragen.</p>
+      )}
+    </Panel>
+  )
+}
+
 export default function Settings() {
   const { data: info, error, loading } = useApi('/info')
 
@@ -186,6 +319,8 @@ export default function Settings() {
       </header>
 
       <RefreshPanel />
+
+      <AccountsPanel />
 
       <div className="stat-row">
         <StatCard label="Matches" value={fmtInt(info.matches)} hint="in der Datenbank" />

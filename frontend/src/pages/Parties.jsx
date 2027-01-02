@@ -6,6 +6,8 @@ import StatCard from '../components/StatCard'
 import WinrateBar from '../components/WinrateBar'
 import { fmtDecimal, fmtInt } from '../lib/format'
 
+const MIN_GAMES = 20
+
 const SORTS = [
   { key: 'together', label: 'Meiste Spiele zusammen' },
   { key: 'winrate', label: 'Beste Winrate zusammen' },
@@ -22,6 +24,49 @@ function PairPlayer({ id, name, avatar }) {
       )}
       <span className="ledger-name">{name ?? id}</span>
     </Link>
+  )
+}
+
+function PairTable({ pairs }) {
+  return (
+    <div className="table-wrap">
+      <table className="table table--parties">
+        <thead>
+          <tr>
+            <th scope="col">Paar</th>
+            <th scope="col" className="is-num">
+              Zusammen
+            </th>
+            <th scope="col" className="is-num">
+              Siege
+            </th>
+            <th scope="col">Winrate zusammen</th>
+            <th scope="col" className="is-num">
+              Gegeneinander
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {pairs.map((pair) => (
+            <tr key={`${pair.a_id}-${pair.b_id}`}>
+              <td>
+                <span className="pair">
+                  <PairPlayer id={pair.a_id} name={pair.a_name} avatar={pair.a_avatar} />
+                  <span className="pair-amp display">&amp;</span>
+                  <PairPlayer id={pair.b_id} name={pair.b_name} avatar={pair.b_avatar} />
+                </span>
+              </td>
+              <td className="is-num num">{fmtInt(pair.together)}</td>
+              <td className="is-num num">{fmtInt(pair.wins)}</td>
+              <td>
+                <WinrateBar value={pair.winrate} width={90} />
+              </td>
+              <td className="is-num num">{fmtInt(pair.opponents)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -51,9 +96,18 @@ export default function Parties() {
   }
 
   const best = [...(data ?? [])]
-    .filter((pair) => pair.together >= 10)
+    .filter((pair) => pair.together >= MIN_GAMES)
     .sort((a, b) => (b.winrate ?? 0) - (a.winrate ?? 0))[0]
-  const mostPlayed = pairs[0]
+  const mostPlayed = [...(data ?? [])].sort((a, b) => b.together - a.together)[0]
+  const rankByWinrate = sort === 'winrate'
+  const mainPairs = rankByWinrate
+    ? pairs.filter((pair) => pair.together >= MIN_GAMES)
+    : pairs
+  const smallPairs = rankByWinrate
+    ? pairs
+        .filter((pair) => pair.together < MIN_GAMES)
+        .sort((a, b) => b.together - a.together || (b.winrate ?? 0) - (a.winrate ?? 0))
+    : []
 
   return (
     <div className="page">
@@ -83,8 +137,8 @@ export default function Parties() {
           value={best ? `${fmtDecimal(best.winrate, 1)} %` : '—'}
           hint={
             best
-              ? `${best.a_name ?? best.a_id} & ${best.b_name ?? best.b_id} (ab 10 Spielen)`
-              : 'noch kein Paar mit 10 Spielen'
+              ? `${best.a_name ?? best.a_id} & ${best.b_name ?? best.b_id} (ab ${MIN_GAMES} Spielen)`
+              : `noch kein Paar mit ${MIN_GAMES} Spielen`
           }
           tone={best && best.winrate >= 50 ? 'good' : best ? 'bad' : undefined}
         />
@@ -111,57 +165,30 @@ export default function Parties() {
           </label>
         }
       >
-        {pairs.length ? (
-          <div className="table-wrap">
-            <table className="table table--parties">
-              <thead>
-                <tr>
-                  <th scope="col">Paar</th>
-                  <th scope="col" className="is-num">
-                    Zusammen
-                  </th>
-                  <th scope="col" className="is-num">
-                    Siege
-                  </th>
-                  <th scope="col">Winrate zusammen</th>
-                  <th scope="col" className="is-num">
-                    Gegeneinander
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {pairs.map((pair) => (
-                  <tr key={`${pair.a_id}-${pair.b_id}`}>
-                    <td>
-                      <span className="pair">
-                        <PairPlayer
-                          id={pair.a_id}
-                          name={pair.a_name}
-                          avatar={pair.a_avatar}
-                        />
-                        <span className="pair-amp display">&amp;</span>
-                        <PairPlayer
-                          id={pair.b_id}
-                          name={pair.b_name}
-                          avatar={pair.b_avatar}
-                        />
-                      </span>
-                    </td>
-                    <td className="is-num num">{fmtInt(pair.together)}</td>
-                    <td className="is-num num">{fmtInt(pair.wins)}</td>
-                    <td>
-                      <WinrateBar value={pair.winrate} width={90} />
-                    </td>
-                    <td className="is-num num">{fmtInt(pair.opponents)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {mainPairs.length ? (
+          <PairTable pairs={mainPairs} />
+        ) : rankByWinrate ? (
+          <p className="empty">
+            Noch kein Paar mit mindestens {MIN_GAMES} gemeinsamen Spielen.
+          </p>
         ) : (
           <p className="empty">Noch keine gemeinsamen Matches zwischen Team-Konten.</p>
         )}
       </Panel>
+
+      {smallPairs.length ? (
+        <Panel
+          eyebrow={`Unter ${MIN_GAMES} Spielen`}
+          title="Zu wenige Spiele für die Winrate-Wertung"
+        >
+          <p className="panel-prose">
+            Diese Paare haben weniger als {MIN_GAMES} gemeinsame Spiele. Ihre Winrate ist
+            statistisch nicht aussagekräftig und taucht deshalb nicht in der Rangliste
+            oben auf.
+          </p>
+          <PairTable pairs={smallPairs} />
+        </Panel>
+      ) : null}
     </div>
   )
 }
