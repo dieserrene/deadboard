@@ -1,6 +1,6 @@
 import { NavLink, Link } from 'react-router-dom'
-import { useApi } from '../api/client'
-import { fmtInt } from '../lib/format'
+import { RefreshProvider, useApi, useRefresh } from '../api/client'
+import { fmtInt, fmtRelative } from '../lib/format'
 
 function RailPlayer({ player }) {
   return (
@@ -19,9 +19,11 @@ function RailPlayer({ player }) {
   )
 }
 
-export default function Layout({ children }) {
-  const { data: players } = useApi('/players')
-  const { data: health } = useApi('/health')
+function Shell({ children }) {
+  const { refresh } = useRefresh()
+  const { data: players, refreshing: playersRefreshing } = useApi('/players')
+  const { data: health, refreshing: healthRefreshing } = useApi('/health')
+  const busy = playersRefreshing || healthRefreshing
 
   return (
     <div className="shell">
@@ -77,10 +79,34 @@ export default function Layout({ children }) {
               ? `Schema v${health.schema_version ?? '—'}`
               : (health?.detail ?? 'Keine Verbindung zur API')}
           </span>
+          {health?.last_match ? (
+            <span className="rail-foot-note">
+              Letztes Match {fmtRelative(health.last_match)}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={`rail-refresh${busy ? ' is-busy' : ''}`}
+            onClick={refresh}
+            disabled={busy}
+          >
+            <span className="rail-refresh-icon" aria-hidden="true">
+              ↻
+            </span>
+            {busy ? 'Lädt ...' : 'Aktualisieren'}
+          </button>
         </div>
       </aside>
 
       <main className="main">{children}</main>
     </div>
+  )
+}
+
+export default function Layout({ children }) {
+  return (
+    <RefreshProvider>
+      <Shell>{children}</Shell>
+    </RefreshProvider>
   )
 }

@@ -1137,6 +1137,50 @@
   }
 }
 
+/* ---------- refresh ---------- */
+
+.rail-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 7px 10px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--brass);
+  border: 1px solid var(--brass-dim);
+  background: transparent;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.rail-refresh:hover:not(:disabled) {
+  background: rgba(200, 162, 74, 0.1);
+  color: var(--bone);
+}
+
+.rail-refresh:disabled {
+  cursor: default;
+  color: var(--muted);
+  border-color: var(--line);
+}
+
+.rail-refresh-icon {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.rail-refresh.is-busy .rail-refresh-icon {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* ---------- charts ---------- */
 
 .chart {

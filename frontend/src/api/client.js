@@ -1,10 +1,30 @@
-import { useEffect, useMemo, useState } from 'react'
+import {
+  createContext,
+  createElement,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import { HERO_ALIASES, isSelectable } from '../lib/heroes'
 
 const BASE = '/api'
 
-export async function apiGet(path, signal) {
-  const response = await fetch(`${BASE}${path}`, { signal })
+const RefreshContext = createContext({ version: 0, refresh: () => {} })
+
+export function RefreshProvider({ children }) {
+  const [version, setVersion] = useState(0)
+  const refresh = useCallback(() => setVersion((current) => current + 1), [])
+  const value = useMemo(() => ({ version, refresh }), [version, refresh])
+  return createElement(RefreshContext.Provider, { value }, children)
+}
+
+export function useRefresh() {
+  return useContext(RefreshContext)
+}
+
+async function parseResponse(response) {
   if (!response.ok) {
     let detail = ''
     try {
@@ -18,31 +38,44 @@ export async function apiGet(path, signal) {
   return response.json()
 }
 
+export async function apiGet(path, signal) {
+  const response = await fetch(`${BASE}${path}`, { signal })
+  return parseResponse(response)
+}
+
+export async function apiPost(path) {
+  const response = await fetch(`${BASE}${path}`, { method: 'POST' })
+  return parseResponse(response)
+}
+
 export function useApi(path) {
-  const [state, setState] = useState({ path: null, data: null, error: null })
+  const { version } = useRefresh()
+  const [state, setState] = useState({ path: null, version: -1, data: null, error: null })
 
   useEffect(() => {
     const controller = new AbortController()
     let active = true
     apiGet(path, controller.signal)
       .then((data) => {
-        if (active) setState({ path, data, error: null })
+        if (active) setState({ path, version, data, error: null })
       })
       .catch((error) => {
         if (!active || error.name === 'AbortError') return
-        setState({ path, data: null, error })
+        setState({ path, version, data: null, error })
       })
     return () => {
       active = false
       controller.abort()
     }
-  }, [path])
+  }, [path, version])
 
   const loading = state.path !== path
+  const refreshing = !loading && state.version !== version
   return {
     data: loading ? null : state.data,
     error: loading ? null : state.error,
     loading,
+    refreshing,
   }
 }
 
